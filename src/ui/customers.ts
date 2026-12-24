@@ -132,7 +132,7 @@ export class CustomersView {
     if (v.upset) say(`About ${v.upset} more would be unhappy enough to think about leaving.`, 'warn');
     for (const l of v.lines) { const k = l.before > 0 ? l.after / l.before - 1 : l.after > 0 ? 1 : 0; const name = D.LINES.find((x) => x.id === l.line)!.name.toLowerCase(); if (!l.after && l.before) say(`Nothing would be for sale on ${name}.`, 'warn'); else if (Math.abs(k) > 0.015) say(`${k > 0 ? `${Math.round(k * 100)}% more` : `${Math.round(-k * 100)}% fewer`} people would want to join on ${name}.`); }
     this.plans.replaceChildren(
-      h('div', { class: 'menu-list' }, ...g.plans.map(card), g.plans.length < D.MAX_PLANS ? h('button', { class: 'btn', 'data-f': 'new', disabled: g.mode === 'patch', onclick: () => { this.draft = { id: 0, name: 'New plan', price: 75, speed: 300, cap: 2000, at: 'offer', on: ['shared', 'fiber'] }; this.drawPlans(); } }, 'New plan') : h('span', { class: 'foot-note' }, 'Six plans is plenty.')),
+      h('div', { class: 'menu-list' }, ...g.plans.map(card), g.plans.length < D.MAX_PLANS ? h('button', { class: 'btn', 'data-f': 'new', disabled: g.mode !== 'week', onclick: () => { this.draft = { id: 0, name: 'New plan', price: 75, speed: 300, cap: 2000, at: 'offer', on: ['shared', 'fiber'] }; this.drawPlans(); } }, 'New plan') : h('span', { class: 'foot-note' }, 'Six plans is plenty.')),
       h('div', { class: 'menu-form' },
         h('div', { class: 'form-row' }, h('span', {}, 'Name'), nm),
         h('div', { class: 'form-row' }, term('Price', TIPS.planPrice), h('div', { class: 'stepper' }, h('button', { class: 'btn', 'aria-label': 'Lower price', 'data-f': 'less', disabled: d.price <= D.PRICE.min, onclick: () => set({ price: d.price - D.PRICE.step }) }, '−'), h('b', {}, `$${d.price} a cycle`), h('button', { class: 'btn', 'aria-label': 'Raise price', 'data-f': 'more', disabled: d.price >= D.PRICE.max, onclick: () => set({ price: d.price + D.PRICE.step }) }, '+'))),
@@ -142,7 +142,7 @@ export class CustomersView {
         h('div', { class: 'form-row' }, term('Sold on', TIPS.soldOn), h('div', { class: 'seg' }, ...D.LINES.map((l) => h('button', { 'aria-pressed': String(d.on.includes(l.id)), 'data-f': `on${l.id}`, 'data-tip': d.speed > l.max ? `This line tops out at ${l.max} Mbps` : undefined, onclick: () => set({ on: d.on.includes(l.id) ? d.on.filter((x) => x !== l.id) : [...d.on, l.id] }) }, l.name)))),
         h('ul', { class: 'effects' }, ...effect),
         h('div', { class: 'zone-acts' },
-          h('button', { class: 'btn primary', 'data-f': 'apply', disabled: !changed || !validPlan(d) || g.mode === 'patch', onclick: () => { const ids = g.plans.map((p) => p.id); if (this.host.send({ k: 'plan', v: d })) { const made = g.plans.find((p) => !ids.includes(p.id)); this.draft = clone(made ?? g.plans.find((p) => p.id === d.id)!); this.menuKey = ''; this.drawPlans(); } } }, live ? 'Apply change' : 'Add to the menu'),
+          h('button', { class: 'btn primary', 'data-f': 'apply', disabled: !changed || !validPlan(d) || g.mode !== 'week', onclick: () => { const ids = g.plans.map((p) => p.id); if (this.host.send({ k: 'plan', v: d })) { const made = g.plans.find((p) => !ids.includes(p.id)); this.draft = clone(made ?? g.plans.find((p) => p.id === d.id)!); this.menuKey = ''; this.drawPlans(); } } }, live ? 'Apply change' : 'Add to the menu'),
           live && changed ? h('button', { class: 'btn', 'data-f': 'undo', onclick: () => { this.draft = clone(live); this.drawPlans(); } }, 'Undo') : null,
           live && !v.subs && g.plans.length > 1 ? h('button', { class: 'btn', 'data-f': 'drop', onclick: () => { if (this.host.send({ k: 'drop', id: d.id })) { this.draft = null; this.menuKey = ''; this.drawPlans(); } } }, 'Remove plan') : null)));
     if (focus) (this.plans.querySelector(`[data-f="${focus}"]`) as HTMLElement | null)?.focus();
@@ -172,7 +172,7 @@ export class CustomersView {
         opts('Then', (Object.keys(D.ACTS) as D.Rule['act'][]).map((k) => [k, { notice: 'Notice', peak: 'Slow at peak', day: 'Slow all day', fee: 'Charge', offer: 'Offer', end: 'End' }[k], D.ACTS[k].what] as [D.Rule['act'], string, string]), r.act, (x) => set({ act: x })),
         h('p', { class: 'foot-note' }, `${words(r)}. Rules look at everyone once a day.`),
         h('ul', { class: 'effects' }, ...out),
-        h('div', { class: 'zone-acts' }, h('button', { class: 'btn primary', 'data-f': 'on', disabled: g.rules.length >= D.MAX_RULES || g.mode === 'patch' || g.rules.some((x) => x.over === r.over && x.when === r.when && x.act === r.act), onclick: () => { this.host.send({ k: 'rule', v: r }); this.menuKey = ''; this.drawRules(); } }, 'Switch the rule on'))));
+        h('div', { class: 'zone-acts' }, h('button', { class: 'btn primary', 'data-f': 'on', disabled: g.rules.length >= D.MAX_RULES || g.mode !== 'week' || g.rules.some((x) => x.over === r.over && x.when === r.when && x.act === r.act), onclick: () => { this.host.send({ k: 'rule', v: r }); this.menuKey = ''; this.drawRules(); } }, 'Switch the rule on'))));
     if (focus) (this.rules.querySelector(`[data-f="${focus}"]`) as HTMLElement | null)?.focus();
   }
 }

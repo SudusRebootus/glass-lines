@@ -95,7 +95,7 @@ test('every log line, ticket and call has text, even on a dreadful week', () => 
 test('bad saves are refused with a readable message', () => {
   assert.throws(() => decode('nope'), /not a Glass Lines save/);
   assert.throws(() => decode('{"game":"other"}'), /not a Glass Lines save/);
-  assert.throws(() => decode(encode(newGame('week', 1)).replace('"version":3', '"version":99')), /newer version/);
+  assert.throws(() => decode(encode(newGame('week', 1)).replace('"version":4', '"version":99')), /newer version/);
   assert.throws(() => decode('{"game":"glass-lines","version":1,"state":{"t":1}}'), /damaged/);
 });
 

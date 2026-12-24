@@ -3,6 +3,7 @@ import { CYCLE_S, DAY_S } from '../data/balance';
 import { ZONES } from '../data/county';
 import { TECHS, type Tech } from '../data/tech';
 import { bestRoute, buildCost, buildProblem, canBorrow, coverage, outlook } from './expand';
+import { best, hasLog } from './cases';
 import { autopilot } from './autopilot';
 import { burstLeftMin } from './billing';
 import { apply, callDef, capOf, portCap, reputation, run, upgradeSpec } from './engine';
@@ -16,6 +17,16 @@ const all = (g: Game, streaming: 'full' | 'hd' | 'sd', downloads: 'open' | 'slow
 };
 const hour = (g: Game) => (g.t % DAY_S) / 3600;
 
+/** answers the desk. `care` is how often it reads the evidence properly */
+export function clerk(g: Game, care: number, lazy: 'dismiss' | 'end' | 'forward' = 'forward') {
+  for (const c of g.cases) {
+    if (c.dec || g.t - c.t < 8 * 3600) continue;
+    const good = ((c.id * 2654435761) >>> 0) / 4294967296 < care, b = best(g, c);
+    const who = good ? b.sus : c.sus || c.leases[Math.floor(c.leases.length / 2)]?.who || 0;
+    if (hasLog(c) && who) apply(g, { k: 'suspect', id: c.id, who });
+    if (!apply(g, { k: 'decide', id: c.id, dec: good ? b.dec : lazy })) apply(g, { k: 'decide', id: c.id, dec: 'dismiss' });
+  }
+}
 /** every build on offer, best payback first */
 export function offers(g: Game, techs: readonly Tech[] = TECHS) {
   const out: { zone: string; tech: Tech; from: string; path: string[]; cost: number; profit: number; payback: number }[] = [];
@@ -39,6 +50,7 @@ const grower = (techs: readonly Tech[], reserve: number): Bot => (g) => {
   // Dale's limits per sector, but never holding the uplink: a growing town pays for its evenings
   for (const c of autopilot(g)) if (c.k !== 'hold') apply(g, c);
   if (g.t % 3600) return;
+  clerk(g, 0.8);
   keepUp(g);
   if (g.t % 21600) return;
   const o = offers(g, techs).find((x) => x.cost < g.cash - reserve && x.payback < 12);
@@ -99,6 +111,7 @@ export const BOTS: Record<string, Bot> = {
   },
   /** plays it properly: spare on East, fills the pipe without tipping it, bursts on event nights, answers the phone */
   sensible: (g) => {
+    if (g.t % 3600 === 0) clerk(g, 0.8);
     apply(g, { k: 'spare', to: 'east' });
     const day = Math.floor((g.t % CYCLE_S) / DAY_S), today = Math.floor(g.t / DAY_S);
     const left = burstLeftMin(g.samples, g.commit);

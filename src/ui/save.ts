@@ -2,7 +2,7 @@
 import { CYCLE_S, SAMPLES_PER_CYCLE } from '../data/balance';
 import { FIRST_PLANS } from '../data/people';
 import { firstPeople } from '../sim/people';
-import { computeFlow, firstNetwork, refresh, SAVE_VERSION } from '../sim/engine';
+import { computeFlow, emptyDesk, firstNetwork, refresh, SAVE_VERSION } from '../sim/engine';
 import type { Game } from '../sim/types';
 
 const KEY = 'glass-lines-save';
@@ -25,6 +25,8 @@ const MIGRATIONS: Record<number, (s: any) => any> = {
     return g;
   },
   // phase 2 counted customers per zone; phase 3 gives each of them a name
+  // phase 4 opened the abuse desk
+  3: (s) => { if (s.report) Object.assign(s.report, { lost: s.over, legal: 0, fines: 0, cases: { right: 0, fair: 0, wrong: 0 } }); return { ...s, ...emptyDesk(), guided: false, v: 4 }; },
   2: (s) => {
     const g = { ...s, v: 3, plans: FIRST_PLANS.map((p) => ({ ...p, on: [...p.on] })), rules: [], reviews: [], people: [], word: 0, sour: 0, left: 0, overage: 0, refer: [], busy: {} };
     for (const x of g.sectors) Object.assign(x, { wp: [], night: 0, fees: 0 });
@@ -55,7 +57,7 @@ export function decode(raw: string): Game {
     s = MIGRATIONS[v](s);
   }
   const ok = Number.isFinite(s.t) && Number.isFinite(s.cash) && Number.isFinite(s.rng?.a) && s.flow && s.today && s.dale && s.spare
-    && Array.isArray(s.sectors) && s.sectors.length > 0 && Array.isArray(s.zones) && Array.isArray(s.nodes) && Array.isArray(s.links) && Array.isArray(s.projects) && Array.isArray(s.people) && Array.isArray(s.plans) && Array.isArray(s.rules)
+    && Array.isArray(s.sectors) && s.sectors.length > 0 && Array.isArray(s.zones) && Array.isArray(s.nodes) && Array.isArray(s.links) && Array.isArray(s.projects) && Array.isArray(s.people) && Array.isArray(s.plans) && Array.isArray(s.rules) && Array.isArray(s.cases)
     && s.sectors.every((x: any) => s.nodes.some((n: any) => n.id === x.node))
     && Array.isArray(s.samples) && s.samples.length <= SAMPLES_PER_CYCLE && Array.isArray(s.log) && Array.isArray(s.events) && Array.isArray(s.calls);
   if (!ok) throw new Error('That save is damaged.');
@@ -67,7 +69,7 @@ const put = (k: string, v: string) => { try { localStorage.setItem(k, v); return
 export const autosave = (g: Game) => g.mode === 'week' && put(KEY, encode(g));
 export function loadSave(): Game | null { const r = get(KEY); if (!r) return null; try { return decode(r); } catch { return null; } }
 
-export interface Options { slowOnAlarm: boolean }
+export interface Options { slowOnAlarm: boolean; toured?: boolean }
 export const loadOptions = (): Options => { try { return { slowOnAlarm: true, ...JSON.parse(get(OPT) ?? '{}') }; } catch { return { slowOnAlarm: true }; } };
 export const saveOptions = (o: Options) => put(OPT, JSON.stringify(o));
 export const loadStars = (): Record<string, number> => { try { return JSON.parse(get(STARS) ?? '{}'); } catch { return {}; } };

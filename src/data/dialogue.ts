@@ -23,6 +23,10 @@ export const DALE = {
   leaving: '{n} people have asked to cancel. It takes them a day to go through with it, which is also how long you have.',
   sour: 'The network is behaving. The town is cross with the price list and the small print.',
   night: 'Somebody in {zone} moves an astonishing amount of data at three in the morning. Whether that is a problem depends on what else is happening at three in the morning.',
+  firstCase: 'You have a letter. It has an address and a time on it, and no name, because they never put a name. The address log knows who. Mind the minutes.',
+  caseLate: 'One of the cases on the desk runs out {time}. Not answering is also an answer, and the lawyers write it down.',
+  legal: 'The lawyers have started copying each other in. Every sound notice we ignore makes that thread longer.',
+  notice: 'Twenty letters, all from the drawer of the man before you. The lawyer calls at nine. I would start with the ones that are nonsense.',
   autoOn: 'I have the board. I shape early and I shape hard. People will notice, but nothing will catch fire.',
   autoOff: 'Your board again. Try not to make me stand up.',
 };

@@ -1,11 +1,12 @@
 import type { DownloadPolicy, StreamPolicy } from '../data/balance';
 import type { TicketCause } from '../data/dialogue';
+import type { Card, CaseKind, Decision, Truth } from '../data/cases';
 import type { Act, Plan, Rule } from '../data/people';
 import type { Tech } from '../data/tech';
 import type { RngState } from './rng';
 
 export type LinkId = string; // a sector id, or 'backhaul' | 'core' | 'uplink'
-export type Mode = 'week' | 'patch';
+export type Mode = 'week' | 'patch' | 'notice';
 export type Level = 'info' | 'warn' | 'crit' | 'good' | 'ticket';
 export type Status = 'normal' | 'congested' | 'degraded' | 'outage';
 
@@ -47,7 +48,33 @@ export interface Customer {
   seen: boolean; asked: number; out: number;
   /** the cycle in which a cap, a charge or a rule last touched them */
   hit?: number; fined?: number; ruled?: number;
+  /** formal warnings on file; offline until */
+  strikes?: number; sus?: number;
   h: [number, string][];
+}
+/** one row of the address log. Ports are only there if somebody paid to write them down */
+export interface Lease { who: number; n: string; from: number; to: number; ports: [number, number] | null }
+export interface Case {
+  id: number; kind: CaseKind;
+  /** what really happened, and who was really behind it. Never shown before the result */
+  truth: Truth; real: number;
+  /** arrived, runs out, and the moment the notice describes */
+  t: number; due: number; at: number;
+  /** the sender's time zone, by index */
+  tz: number;
+  addr: string; port: number; from: string; mail: string;
+  title: string; what: string; gb: number; moved: number; note: string;
+  /** what gives a worthless notice away */
+  tell: string;
+  leases: Lease[]; shared: boolean;
+  /** the customer the player has put on the case, 0 for nobody */
+  sus: number;
+  /** when each card's answer is ready, by card and person */
+  cards: Record<string, number>;
+  dec: Decision | 'ignored' | ''; decT: number; back: number; done: boolean;
+  verdict: 'right' | 'fair' | 'wrong' | ''; result: string;
+  effect?: { legal: number; mood: number; word: number; paper: boolean; again: boolean };
+  gone?: string;
 }
 export interface Review { t: number; who: string; zone: number; stars: number; text: string }
 export interface NetNode { id: string; name: string; at: string; dsl?: boolean }
@@ -92,7 +119,7 @@ export interface DayStat { burstMin: number; redMin: number; worst: number }
 
 export interface Report {
   mode: Mode; cycle: number;
-  subs: number; joined: number; coverage: number; builds: number; running: number; loans: number; owed: number; installs: number; left: number; overage: number; build: number; cuts: number; bankrupt: boolean;
+  subs: number; joined: number; coverage: number; builds: number; running: number; loans: number; owed: number; installs: number; left: number; overage: number; build: number; cuts: number; bankrupt: boolean; lost: Game['over']; legal: number; fines: number; cases: { right: number; fair: number; wrong: number };
   income: number; fixed: { name: string; amount: number }[];
   commit: number; p95: number; over: number; commitCost: number; overCost: number;
   profit: number; calls: number; equipment: number;
@@ -107,12 +134,14 @@ export interface Report {
 export interface Game {
   v: number;
   mode: Mode; seed: number; rng: RngState;
+  /** systems arrive one at a time over the first weeks */
+  guided: boolean;
   t: number;
   phase: 'run' | 'report';
   cycle: number;
   cash: number; cycleCash: number;
   /** set when the game is lost */
-  over: '' | 'bankrupt';
+  over: '' | 'bankrupt' | 'franchise';
   zones: Zone[]; nodes: NetNode[]; links: Link[];
   projects: Project[]; repair: Repair | null; loans: Loan[]; uid: number;
   /** this cycle so far */
@@ -124,6 +153,13 @@ export interface Game {
   sour: number;
   /** customers lost and overage billed this cycle; neighbors about to join, by zone; forecast fill at 20:00 by segment */
   left: number; overage: number; refer: number[]; busy: Record<string, number>;
+  cases: Case[]; caseCount: number; caseWeek: { right: number; fair: number; wrong: number };
+  /** people who will do it again, and when */
+  again: { who: number; t: number; kind: CaseKind }[];
+  /** legal exposure, 0 to 100 and a bit; which letter was sent; lawsuits so far; fines this cycle */
+  legal: number; legalStep: number; suits: number; fines: number;
+  /** better address logging, deep inspection, and whether the town knows about it */
+  logging: boolean; inspect: boolean; inspectKnown: boolean;
   portUp: boolean; coreUp: boolean;
   sectors: Sector[];
   spare: { at: string; to: string | null; until: number };
@@ -166,4 +202,8 @@ export type Command =
   | { k: 'drop'; id: number }
   | { k: 'rule'; v: Rule }
   | { k: 'unrule'; id: number }
+  | { k: 'suspect'; id: number; who: number }
+  | { k: 'card'; id: number; card: Exclude<Card, 'log'> }
+  | { k: 'decide'; id: number; dec: Decision }
+  | { k: 'tool'; tool: 'logging' | 'inspect'; on: boolean }
   | { k: 'next' };
