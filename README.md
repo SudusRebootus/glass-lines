@@ -4,8 +4,9 @@ A browser game about running a small internet provider in Millbrook County, the 
 [Sixty Hertz](https://turds.biz/60hertz). Keep enough bandwidth in the right place at the right
 time, without buying so much that you go broke.
 
-**Status: phase 1 of 6.** The control room: one tower, three sectors, one backhaul, one uplink,
-95th-percentile billing, traffic shaping, a phone that rings, and Dale.
+**Status: phase 2 of 6.** The control room (95th-percentile billing, traffic shaping, a phone that
+rings, and Dale) and the coverage map: 24 zones, five ways to reach them, crews, rings, line cuts,
+surveys, signups and loans.
 
 ## Run it
 
@@ -13,7 +14,7 @@ time, without buying so much that you go broke.
 npm install
 npm run dev          # local dev server
 npm test             # billing, latency, saves, same result at 1x and 8x, scripted players
-npm run balance      # headless scripted players (--week, --patch, --bot=name, --seeds=n, --long)
+npm run balance      # headless scripted players (--week, --patch, --bot=name, --seeds=n, --long, --offers)
 npm run build        # static files in dist/, relative paths, works from any subfolder
 npm run build:single # one self-contained HTML file in dist-single/
 ```
@@ -25,6 +26,8 @@ npm run build:single # one self-contained HTML file in dist-single/
   - `engine.ts` steps the game. `apply(game, command)` is the only way to change it from outside,
     which leaves room for co-op later
   - `traffic.ts` is demand and forecast, `latency.ts` the queue curve, `billing.ts` the 95th percentile
+  - `county.ts` is the road graph and radio reach, `expand.ts` build costs and forecasts, `network.ts`
+    which way traffic goes when a line is cut
   - `bots.ts` holds the scripted players used by the tests and `npm run balance`
 - `src/ui/`: the control room, DOM plus Canvas 2D, no framework
 

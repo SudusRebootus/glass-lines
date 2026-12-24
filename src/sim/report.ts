@@ -1,17 +1,18 @@
 // The Sunday-night report (and the end-of-shift report for Patch Day).
 import * as B from '../data/balance';
 import { REPORT_TIPS } from '../data/reporttips';
+import { coverage, owed } from './expand';
 import type { uplinkBill } from './billing';
 import type { Game, Report } from './types';
 
 export function buildReport(g: Game, bill: ReturnType<typeof uplinkBill>, burstLeft: number): Report {
-  const homes = B.SECTORS.reduce((a, s) => a + s.homes, 0);
+  const homes = g.sectors.reduce((a, s) => a + s.homes, 0);
   const days = g.mode === 'patch' ? g.days.slice(1) : g.days;
   const redMin = days.reduce((a, d) => a + d.redMin, 0);
-  const goodwill = g.sectors.reduce((a, s, i) => a + s.goodwill * B.SECTORS[i].homes, 0) / homes;
-  const income = homes * B.PLAN_PRICE;
+  const goodwill = g.sectors.reduce((a, s) => a + s.goodwill * s.homes, 0) / Math.max(1, homes);
+  const income = Math.round(g.fees), running = Math.round(g.running), loans = g.loans.reduce((a, l) => a + l.payment, 0);
   const fixed = B.FIXED_COSTS.map((c) => ({ name: c.name, amount: c.amount }));
-  const profit = income - fixed.reduce((a, c) => a + c.amount, 0) - bill.total - g.spentCalls;
+  const profit = income + g.installFees - running - loans - fixed.reduce((a, c) => a + c.amount, 0) - bill.total - g.spentCalls;
   const goals = g.mode === 'patch'
     ? [
       { text: `Under ${B.PATCH_GOALS.redMin} minutes in the red`, done: redMin < B.PATCH_GOALS.redMin },
@@ -24,7 +25,8 @@ export function buildReport(g: Game, bill: ReturnType<typeof uplinkBill>, burstL
       { text: `Reputation ${B.WEEK_GOALS.goodwill} or better, for under $${B.WEEK_GOALS.cashDrop.toLocaleString('en-US')} of equipment`, done: goodwill >= B.WEEK_GOALS.goodwill && g.spentEquipment < B.WEEK_GOALS.cashDrop },
     ];
   const r: Report = {
-    mode: g.mode, cycle: g.cycle, income, fixed, commit: g.commit, p95: bill.p95, over: bill.over,
+    mode: g.mode, cycle: g.cycle, subs: homes, joined: g.joined, coverage: coverage(g), builds: g.builds, running, loans, owed: owed(g),
+    installs: g.installFees, build: g.spentBuild, cuts: g.cuts, bankrupt: false, income, fixed, commit: g.commit, p95: bill.p95, over: bill.over,
     commitCost: bill.commitCost, overCost: bill.overCost, profit, calls: g.spentCalls, equipment: g.spentEquipment,
     burstMin: g.days.reduce((a, d) => a + d.burstMin, 0), burstLeft, redMin,
     worst: Math.max(...days.map((d) => d.worst)), goodwill, tickets: g.ticketCount,

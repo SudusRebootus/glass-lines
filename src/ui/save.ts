@@ -1,6 +1,6 @@
 // Browser saves, versioned, with export and import. A save is the whole Game as JSON.
-import { SECTORS, SAMPLES_PER_CYCLE } from '../data/balance';
-import { SAVE_VERSION } from '../sim/engine';
+import { CYCLE_S, SAMPLES_PER_CYCLE } from '../data/balance';
+import { computeFlow, firstNetwork, refresh, SAVE_VERSION } from '../sim/engine';
 import type { Game } from '../sim/types';
 
 const KEY = 'glass-lines-save';
@@ -9,7 +9,21 @@ const STARS = 'glass-lines-stars';
 interface SaveFile { game: 'glass-lines'; version: number; savedAt: string; state: Game }
 
 /** turns a version-n state into n+1. Add an entry whenever SAVE_VERSION goes up. */
-const MIGRATIONS: Record<number, (s: any) => any> = {};
+const MIGRATIONS: Record<number, (s: any) => any> = {
+  // phase 1 had three fixed sectors; now they are the first segments of a network that can grow
+  1: (s) => {
+    const first = firstNetwork(s.seed);
+    if (!Array.isArray(s.sectors) || s.sectors.length !== first.sectors.length || !Array.isArray(s.events)) throw new Error('That save is damaged.');
+    const g = {
+      over: '', fees: (180 * 60 * (s.phase === 'report' ? CYCLE_S : s.t % CYCLE_S)) / CYCLE_S, running: 0, installFees: 0, joined: 0, spentBuild: 0, cuts: 0, builds: 0, installsToday: 0,
+      ...s, ...first, v: 2, sectors: first.sectors.map((x, i) => ({ ...x, ...s.sectors[i] })),
+    };
+    if (g.job) g.job.dark = g.job.link === 'backhaul' ? 300 : 600;
+    if (g.report) Object.assign(g.report, { subs: 180, joined: 0, coverage: 0, builds: 0, running: 0, loans: 0, owed: 0, installs: 0, build: 0, cuts: 0, bankrupt: false });
+    refresh(g); g.flow = computeFlow(g, 0);
+    return g;
+  },
+};
 
 export function encode(g: Game): string {
   const f: SaveFile = { game: 'glass-lines', version: SAVE_VERSION, savedAt: new Date().toISOString(), state: g };
@@ -27,7 +41,8 @@ export function decode(raw: string): Game {
     s = MIGRATIONS[v](s);
   }
   const ok = Number.isFinite(s.t) && Number.isFinite(s.cash) && Number.isFinite(s.rng?.a) && s.flow && s.today && s.dale && s.spare
-    && Array.isArray(s.sectors) && s.sectors.length === SECTORS.length && s.sectors.every((x: any, i: number) => x.id === SECTORS[i].id)
+    && Array.isArray(s.sectors) && s.sectors.length > 0 && Array.isArray(s.zones) && Array.isArray(s.nodes) && Array.isArray(s.links) && Array.isArray(s.projects)
+    && s.sectors.every((x: any) => s.nodes.some((n: any) => n.id === x.node))
     && Array.isArray(s.samples) && s.samples.length <= SAMPLES_PER_CYCLE && Array.isArray(s.log) && Array.isArray(s.events) && Array.isArray(s.calls);
   if (!ok) throw new Error('That save is damaged.');
   return s as Game;

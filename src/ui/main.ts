@@ -1,14 +1,19 @@
 import './style.css';
 import * as B from '../data/balance';
+import { ZONES } from '../data/county';
+import { LOAN, SURVEY, TECH, TECHS, type Tech } from '../data/tech';
 import { GUIDES, TIPS } from '../data/text';
 import { burstLeftMin, freeSamples, uplinkBill } from '../sim/billing';
-import { apply, callDef, DAYS, dayOf, eta, fmtTime, homes, leaseLive, linkName, linkOf, newGame, projectedProfit, reputation, run, sectorIndex } from '../sim/engine';
-import { burstOutlook } from '../sim/traffic';
+import { apply, callDef, DAYS, dayOf, eta, fmtTime, homesOf, leaseLive, linkName, linkOf, newGame, projectedProfit, portCap, reputation, run, sectorIndex, upgradeSpec } from '../sim/engine';
+import { zoneIndex } from '../sim/county';
+import { buildCost, buildProblem, canBorrow, coverage, loanPayment, nodeAt, outlook as buildOutlook, owed, peakPerSub, routeVia, starts, usesRoute } from '../sim/expand';
+import { burstOutlook, forecastTotal } from '../sim/traffic';
 import type { Command, Game, LinkId, Mode, Report } from '../sim/types';
 import { RoomAudio } from './audio';
 import { drawDay, drawLatency, drawMeter, readPalette, STACK, statusTone, utilColor } from './charts';
 import { cls, h, hm, installTooltips, money, num, seg, text, type Seg } from './dom';
-import { LINKS, NetworkView } from './network';
+import { buildWhen, CountyMap, type Drawing, type Overlay } from './map';
+import { linkOrder, NetworkView } from './network';
 import { PacketStrip } from './packets';
 import * as Save from './save';
 
@@ -19,7 +24,8 @@ const SPEEDS = [0, 1, 2, 4, 8];
 let game: Game = newGame('week', 1);
 let started = false;
 let speed = 0, lastSpeed = 1, acc = 0, lastFrame = 0, lastPanel = 0;
-let selected: { kind: 'link'; id: LinkId } | { kind: 'call'; uid: number } = { kind: 'link', id: 'east' };
+let selected: { kind: 'link'; id: LinkId } | { kind: 'call'; uid: number } | { kind: 'zone'; id: string } = { kind: 'link', id: 'east' };
+let plan: { zone: string; tech: Tech; ring: boolean; from?: string; via?: string } | null = null;
 let logSeen = 0, alarmSeen = 0, alarmUntil = 0, alarmText = '', savedHour = -1, unread = 0;
 const options = Save.loadOptions();
 const audio = new RoomAudio();
@@ -91,15 +97,29 @@ const dayPanel = h('section', { class: 'panel day-panel', 'data-view': 'watch' }
 
 const net = new NetworkView((id) => select({ kind: 'link', id }));
 const logEl = h('div', { class: 'log', hidden: true, tabindex: 0, 'aria-label': 'Alarm log' });
-let tab: 'net' | 'log' = 'net';
-const netTab = h('button', { class: 'tab', role: 'tab', 'aria-selected': 'true', onclick: () => setTab('net') }, 'Network diagram');
-const logTab = h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false', onclick: () => setTab('log') }, 'Alarm log');
-const netPanel = h('section', { class: 'panel net-panel', 'data-view': 'network' }, h('div', { class: 'panel-title tabs', role: 'tablist' }, netTab, logTab, h('span', { class: 'aside' }, 'select a link to act on it')), net.el, logEl);
-function setTab(t: 'net' | 'log') {
-  tab = t; net.el.hidden = t !== 'net'; logEl.hidden = t !== 'log';
-  netTab.setAttribute('aria-selected', String(t === 'net')); logTab.setAttribute('aria-selected', String(t === 'log'));
+type Tab = 'map' | 'net' | 'log';
+let tab: Tab = 'map', overlay_: Overlay = 'coverage', big = false;
+const tabBtn = (t: Tab, label: string) => h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false', onclick: () => setTab(t) }, label);
+const mapTab = tabBtn('map', 'Coverage map'), netTab = tabBtn('net', 'Network diagram'), logTab = tabBtn('log', 'Alarm log');
+const OVERLAYS: [Overlay, string, string][] = [
+  ['coverage', 'Coverage', 'Tinted areas are served. The figure is customers of homes.'], ['congestion', 'Congestion', 'How full each area\'s own segment is right now.'],
+  ['signal', 'Signal', 'How well the towers reach each area. Cables always do.'], ['demand', 'Demand', 'How many homes would want good service from you.'],
+  ['vastband', 'Vastband', 'How firmly the big competitor sits in each area.'], ['outages', 'Outages', 'Who is online and who is not.'],
+];
+const overlaySeg = seg<Overlay>('Map overlay', OVERLAYS, (v) => setOverlay(v));
+const mapNote = h('span', { class: 'map-note' });
+const county = new CountyMap((id) => pickZone(id), (v) => dragRoute(v));
+const mapWrap = h('div', { class: 'map-wrap' }, h('div', { class: 'map-bar' }, overlaySeg.el, mapNote), county.el);
+const mapAside = h('span', { class: 'aside', 'data-tip': TIPS.coverage });
+const bigBtn = h('button', { class: 'btn big-btn', 'aria-pressed': 'false', 'data-tip': 'Fill the left column (E)', onclick: () => setBig(!big) }, 'Expand');
+const netPanel = h('section', { class: 'panel net-panel', 'data-view': 'network' }, h('div', { class: 'panel-title tabs', role: 'tablist' }, mapTab, netTab, logTab, mapAside, bigBtn), mapWrap, net.el, logEl);
+function setOverlay(v: Overlay) { overlay_ = v; overlaySeg.set(v); text(mapNote, OVERLAYS.find((o) => o[0] === v)![2]); }
+function setTab(t: Tab) {
+  tab = t; mapWrap.hidden = t !== 'map'; net.el.hidden = t !== 'net'; logEl.hidden = t !== 'log';
+  mapTab.setAttribute('aria-selected', String(t === 'map')); netTab.setAttribute('aria-selected', String(t === 'net')); logTab.setAttribute('aria-selected', String(t === 'log'));
   if (t === 'log') { unread = 0; text(logTab, 'Alarm log'); }
 }
+function setBig(on: boolean) { big = on; app.classList.toggle('big', on); text(bigBtn, on ? 'Shrink' : 'Expand'); bigBtn.setAttribute('aria-pressed', String(on)); }
 
 // ---------------------------------------------------------------------------
 // right column: decisions
@@ -116,7 +136,7 @@ const burstRead = h('b', { class: 'burst-read' }), burstNote = h('span', { class
 const burstFill = h('i');
 const holdSeg = seg<'burst' | 'hold'>('Uplink limit', [['burst', 'Allow burst', TIPS.hold], ['hold', 'Hold at commit', TIPS.hold]], (v) => send({ k: 'hold', on: v === 'hold' }));
 const dayCells = DAYS.map((d) => { const bar = h('i'), used = h('i', { class: 'used' }), lab = h('span'); return { bar, used, lab, el: h('div', { class: 'wk-day', tabindex: 0 }, h('div', { class: 'wk-bar' }, bar, used), h('b', {}, d.slice(0, 3)), lab) }; });
-const burstPanel = h('section', { class: 'panel', 'data-view': 'act' },
+const burstPanel = h('section', { class: 'panel burst-panel', 'data-view': 'act' },
   h('div', { class: 'panel-title' }, term('Burst budget', TIPS.burst), burstNote),
   h('div', { class: 'burst-row' }, burstRead, h('div', { class: 'meter' }, burstFill), holdSeg.el),
   h('div', { class: 'week-strip', role: 'group', 'aria-label': 'Forecast time above the commit, by day' }, ...dayCells.map((c) => c.el)));
@@ -125,28 +145,31 @@ const burstPanel = h('section', { class: 'panel', 'data-view': 'act' },
 interface Row { id: string; el: HTMLElement; fill: HTMLElement; pct: HTMLElement; name: HTMLElement; s: Seg<B.StreamPolicy>; d: Seg<B.DownloadPolicy>; gb: HTMLElement }
 const streamOpts: [B.StreamPolicy, string, string][] = [['full', 'Full', 'Streaming untouched'], ['hd', 'HD', 'About a quarter less streaming. Few people notice.'], ['sd', 'SD', 'About half the streaming. Everyone notices.']];
 const downOpts: [B.DownloadPolicy, string, string][] = [['open', 'Open', 'Downloads run freely, including any that were waiting'], ['slow', 'Slow', 'About a third get through, the rest wait'], ['hold', 'Hold', 'Almost everything waits']];
-const rows: Row[] = B.SECTORS.map((s) => {
+let rows: Row[] = [];
+const rowsEl = h('div', { class: 'board-rows' });
+const makeRow = (id: string, label: string): Row => {
   const fill = h('i'), pct = h('span', { class: 'pct' }), gb = h('span', { class: 'gb' });
-  const name = h('button', { class: 'row-name', onclick: () => select({ kind: 'link', id: s.id }) }, s.name);
-  const st = seg<B.StreamPolicy>(`${s.name} streaming`, streamOpts, (v, all) => send({ k: 'stream', sector: all ? 'all' : s.id, v }));
-  const dl = seg<B.DownloadPolicy>(`${s.name} downloads`, downOpts, (v, all) => send({ k: 'downloads', sector: all ? 'all' : s.id, v }));
-  return { id: s.id, fill, pct, gb, name, s: st, d: dl, el: h('div', { class: 'board-row' }, name, h('div', { class: 'util' }, h('div', { class: 'meter' }, fill), pct), st.el, dl.el, gb) };
-});
+  const name = h('button', { class: 'row-name', title: label, onclick: () => select({ kind: 'link', id }) }, label);
+  const st = seg<B.StreamPolicy>(`${label} streaming`, streamOpts, (v, all) => send({ k: 'stream', sector: all ? 'all' : id, v }));
+  const dl = seg<B.DownloadPolicy>(`${label} downloads`, downOpts, (v, all) => send({ k: 'downloads', sector: all ? 'all' : id, v }));
+  return { id, fill, pct, gb, name, s: st, d: dl, el: h('div', { class: 'board-row' }, name, h('div', { class: 'util' }, h('div', { class: 'meter' }, fill), pct), st.el, dl.el, gb) };
+};
 const allS = seg<B.StreamPolicy>('All sectors streaming', streamOpts, (v) => send({ k: 'stream', sector: 'all', v }));
 const allD = seg<B.DownloadPolicy>('All sectors downloads', downOpts, (v) => send({ k: 'downloads', sector: 'all', v }));
-const boardPanel = h('section', { class: 'panel', 'data-view': 'act' },
+const boardPanel = h('section', { class: 'panel board-panel', 'data-view': 'act' },
   h('div', { class: 'board' },
     h('div', { class: 'board-row head' }, h('span', { class: 'panel-title' }, 'Traffic board'), h('span'), term('Streaming', TIPS.streaming), term('Downloads', TIPS.downloads), term('Waiting', TIPS.waiting)),
-    ...rows.map((r) => r.el),
+    rowsEl,
     h('div', { class: 'board-row all' }, h('span', { class: 'row-name' }, 'All'), h('span', { class: 'foot-note' }, 'every sector'), allS.el, allD.el, h('span'))));
 
 const queueEl = h('div', { class: 'queue' }), queueAside = h('span', { class: 'aside' });
 const queuePanel = h('section', { class: 'panel queue-panel', 'data-view': 'act' }, h('div', { class: 'panel-title' }, 'Queue', queueAside), queueEl);
 const detailEl = h('section', { class: 'panel detail', 'data-view': 'act network' });
 
-const consoleEl = h('main', { class: 'console' }, h('div', { class: 'col' }, latPanel, dayPanel, netPanel), h('div', { class: 'col' }, dalePanel, sysPanel, burstPanel, boardPanel, queuePanel, detailEl));
+const planEl = h('section', { class: 'panel plan', 'data-view': 'network', hidden: true });
+const consoleEl = h('main', { class: 'console' }, h('div', { class: 'col' }, latPanel, dayPanel, netPanel), h('div', { class: 'col' }, dalePanel, sysPanel, burstPanel, boardPanel, queuePanel, detailEl, planEl));
 const views = ['watch', 'act', 'network'] as const;
-const viewBtns = views.map((v) => h('button', { 'aria-pressed': 'false', onclick: () => setView(v) }, { watch: 'Watch', act: 'Control', network: 'Network' }[v]));
+const viewBtns = views.map((v) => h('button', { 'aria-pressed': 'false', onclick: () => setView(v) }, { watch: 'Watch', act: 'Control', network: 'Map' }[v]));
 const viewBar = h('nav', { class: 'view-bar', 'aria-label': 'Screen' }, ...viewBtns);
 function setView(v: (typeof views)[number]) { app.dataset.view = v; viewBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(views[i] === v))); refresh(); }
 const overlay = h('div', { class: 'overlay', hidden: true });
@@ -154,6 +177,118 @@ app.append(topbar, consoleEl, viewBar, overlay);
 installTooltips();
 
 function select(s: typeof selected) { selected = s; detailKey = ''; refresh(); }
+
+// ---------------------------------------------------------------------------
+// planning a build: the map takes the left side, this panel the right, and the town carries on
+// ---------------------------------------------------------------------------
+let planKey = '', wasBig = false;
+function pickZone(id: string) {
+  if (plan) { plan = { zone: id, tech: bestTech(id, plan.tech), ring: false }; planKey = ''; }
+  select({ kind: 'zone', id });
+}
+const bestTech = (zone: string, now: Tech): Tech => (buildProblem(game, zone, now) ? TECHS.find((t) => !buildProblem(game, zone, t)) ?? now : now);
+function openPlan(zone: string) {
+  if (game.mode === 'patch') return;
+  if (!plan) wasBig = big;
+  plan = { zone, tech: bestTech(zone, 'poles'), ring: false }; planKey = '';
+  selected = { kind: 'zone', id: zone };
+  app.classList.add('planning'); planEl.hidden = false; setTab('map'); setBig(true);
+  if (app.dataset.view !== 'network') setView('network'); else refresh();
+}
+function closePlan() { if (!plan) return; plan = null; planEl.hidden = true; app.classList.remove('planning'); setBig(wasBig); detailKey = ''; refresh(); }
+function dragRoute(v: string) {
+  if (!plan || v === plan.zone) return;
+  const site = starts(game, plan.zone, plan.tech, plan.ring).find((n) => n.at === v);
+  plan = { ...plan, ...(site ? { from: site.id, via: undefined } : { via: v }) }; refresh();
+}
+const planRoute = () => (plan ? routeVia(game, plan.zone, plan.tech, plan.ring, plan.from, plan.via) : null);
+function drawing(): Drawing | null {
+  if (!plan) return null;
+  if (buildProblem(game, plan.zone, plan.tech, plan.ring)) return { zone: plan.zone, tech: plan.tech, ring: plan.ring, from: '', path: [], starts: [] };
+  const r = planRoute();
+  return { zone: plan.zone, tech: plan.tech, ring: plan.ring, from: game.nodes.find((n) => n.id === r?.from)?.at ?? '', path: r?.path ?? [], starts: starts(game, plan.zone, plan.tech, plan.ring).map((n) => n.at) };
+}
+const INCOME = ['Low', 'Middle', 'High'], GROUND = { open: 'Open', built: 'Built up', woods: 'Wooded', hills: 'Hilly', water: 'Lakeside' };
+const span = (a: number, b: number, f: (v: number) => string = num) => (a === b ? f(a) : `${f(a)}–${f(b)}`);
+const cycles = (a: number, b: number) => (!Number.isFinite(a) || a > 99 ? 'never' : !Number.isFinite(b) || b > 99 ? `${Math.ceil(a)}+ wk` : span(Math.ceil(a), Math.ceil(b), String) + ' wk');
+function zoneFacts(id: string) {
+  const i = zoneIndex(id), d = ZONES[i], z = game.zones[i], s = game.sectors[sectorIndex(game, z.seg)];
+  const cell = (l: string, v: string) => h('div', {}, h('span', {}, l), h('b', {}, v));
+  return h('div', { class: 'facts' }, cell('Homes', num(z.homes)), cell('Yours', s ? num(z.subs) : 'None'), cell('Income', INCOME[d.income - 1]), cell('Ground', GROUND[d.terrain]), cell('Vastband', `${Math.round(d.vastband * 100)}%`), cell('Served by', s ? (s.node === 'tower' ? 'First tower' : TECH[s.tech].name) : 'Nobody'));
+}
+function surveyBtn(id: string) {
+  const z = game.zones[zoneIndex(id)], out = z.survey > game.t;
+  return z.survey ? h('span', { class: 'foot-note' }, out ? `Survey back at ${fmtTime(z.survey)}.` : 'Surveyed: the forecast is tight.')
+    : h('button', { class: 'btn', disabled: game.cash < SURVEY.cost || game.mode === 'patch', 'data-tip': TIPS.survey, onclick: () => send({ k: 'survey', zone: id }) }, `Survey · ${money(SURVEY.cost)}`);
+}
+function buildPlan() {
+  if (!plan) return;
+  const g = game, p = plan, z = g.zones[zoneIndex(p.zone)], d = ZONES[zoneIndex(p.zone)], r = buildProblem(g, p.zone, p.tech, p.ring) ? null : planRoute();
+  // costs and forecasts move slowly; rebuild on the hour, or when something here changed
+  const key = JSON.stringify([p, r, Math.floor(g.t / 3600), z.subs, z.seg, z.survey, z.survey > g.t, g.projects.length, g.links.length, Math.floor(g.cash / 50), g.loans.length]);
+  if (key === planKey) return;
+  planKey = key;
+  const focused = (document.activeElement as HTMLElement | null)?.dataset?.f, rep = reputation(g);
+  const option = (tech: Tech, ring: boolean) => {
+    const why = buildProblem(g, p.zone, tech, ring), on = p.tech === tech && p.ring === ring, rt = why ? null : on ? r : routeVia(g, p.zone, tech, ring, undefined, undefined);
+    const q = rt && buildCost(g, p.zone, tech, rt.path, ring), o = q && !ring ? buildOutlook(g, p.zone, tech, q.cost, rep) : null;
+    return h('button', { class: `opt${on ? ' on' : ''}`, 'aria-pressed': String(on), disabled: !!why && !on, 'data-f': `${tech}${ring}`, 'data-tip': ring ? TIPS.ring : `${TECH[tech].good}. ${TECH[tech].bad}.`, onclick: () => { plan = { zone: p.zone, tech, ring }; planKey = ''; refresh(); } },
+      h('b', {}, ring ? `Ring, ${tech === 'poles' ? 'on poles' : 'buried'}` : TECH[tech].name),
+      ...(q ? [h('span', {}, money(q.cost)), h('span', {}, `${q.days} d`), h('span', {}, o ? `+${span(o.lo, o.hi)}` : 'no one'), h('span', {}, o ? cycles(o.paybackLo, o.paybackHi) : '–')] : [h('span', { class: 'why' }, why)]));
+  };
+  const site = nodeAt(g, p.zone), rings = site && !site.dsl && z.seg ? (['poles', 'buried'] as Tech[]).map((t) => option(t, true)) : [];
+  const t = TECH[p.tech], why = buildProblem(g, p.zone, p.tech, p.ring), body: (HTMLElement | null)[] = [];
+  if (why || !r) body.push(h('p', { class: 'foot-note warn' }, why ? `${why}.` : 'No road leads there without sharing the line it should protect.'));
+  else {
+    const q = buildCost(g, p.zone, p.tech, r.path, p.ring), o = buildOutlook(g, p.zone, p.tech, q.cost, rep);
+    const down = Math.ceil(q.cost * LOAN.down), principal = q.cost - down, pay = loanPayment(principal);
+    const from = g.nodes.find((n) => n.id === r.from)!, evening = Math.floor(g.t / B.DAY_S) * B.DAY_S + 20 * 3600;
+    const peak = forecastTotal(g, evening) + ((o.lo + o.hi) / 2) * peakPerSub(p.zone, p.tech), room = peak / portCap(g);
+    const line = (l: string | HTMLElement, v: string, c = '') => h('div', { class: 'quote-line' }, typeof l === 'string' ? h('span', {}, l) : l, h('b', { class: c }, v));
+    const list = starts(g, p.zone, p.tech, p.ring);
+    body.push(h('p', { class: 'foot-note' }, p.ring ? TIPS.ring : `${t.good}. ${t.bad}.`),
+      h('div', { class: 'quote-grid' },
+        p.tech === 'dsl' ? line('Connects through', 'Vastband\'s exchange') : h('div', { class: 'quote-line' }, term(usesRoute(p.tech) ? 'Route starts at' : 'Dish points at', usesRoute(p.tech) ? TIPS.route : 'The site that carries this tower\'s traffic. Pointing at the office keeps it off the shared backhaul.'),
+          list.length > 1 ? h('button', { class: 'btn', 'data-f': 'from', onclick: () => { const n = list[(list.findIndex((x) => x.id === r.from) + 1) % list.length]; plan = { ...p, from: n.id, via: undefined }; refresh(); } }, `${from.name} ▸`) : h('b', {}, from.name)),
+        usesRoute(p.tech) ? line(term('Distance', TIPS.crossing), `${q.km.toFixed(1)} km${q.crossings ? `, ${q.crossings} crossing${q.crossings > 1 ? 's' : ''}` : ''}`) : null,
+        line('Live', buildWhen(g, q.days)),
+        p.ring ? line('New customers', 'none') : line(term('Likely signups', TIPS.signups), span(o.lo, o.hi)),
+        p.ring ? null : line('Reaches', o.serves.length > 1 ? `${o.serves.length} zones` : 'this zone'),
+        p.ring ? line('Protects', `${num(z.subs)} homes`) : line('Profit per cycle', span(Math.round(o.profitLo / 50) * 50, Math.round(o.profitHi / 50) * 50, money), o.profitLo < 0 ? 'warn' : ''),
+        p.ring ? null : line(term('Pays back in', TIPS.payback), cycles(o.paybackLo, o.paybackHi).replace('wk', 'weeks')),
+        p.ring ? null : line('Uplink at 20:00 then', `${Math.round(room * 100)}% full`, room > 0.95 ? 'crit' : room > 0.85 ? 'warn' : ''),
+        !p.ring && peak > g.commit ? line('Commit you would need', `${num(Math.ceil((peak * 0.96) / 50) * 50)} Mbps`) : null,
+        o.anchor && !p.ring ? line(d.anchor!.name, `${money(d.anchor!.fee)} a cycle`) : !p.ring && d.anchor && !z.contract ? line(`${d.anchor.name} wants`, d.anchor.wants) : null),
+      h('div', { class: 'choices' },
+        h('button', { class: 'choice-btn go', 'data-f': 'pay', disabled: g.cash < q.cost, onclick: () => order(false) }, h('b', {}, `Build · ${money(q.cost)}`), h('span', {}, g.cash < q.cost ? `You have ${money(g.cash)}` : `Leaves ${money(g.cash - q.cost)}`)),
+        h('button', { class: 'choice-btn', 'data-f': 'loan', disabled: g.cash < down || !canBorrow(g, principal), 'data-tip': TIPS.loan, onclick: () => order(true) }, h('b', {}, `On credit · ${money(down)} now`), h('span', {}, canBorrow(g, principal) ? `Then ${money(pay)} every Sunday, ${LOAN.cycles} times` : 'The bank has lent you enough'))));
+  }
+  planEl.replaceChildren(
+    h('div', { class: 'panel-title' }, `Plan · ${d.name}`, h('span', { class: 'aside' }, d.what), h('button', { class: 'btn', 'data-f': 'close', onclick: () => closePlan() }, 'Done')),
+    zoneFacts(p.zone), h('div', { class: 'plan-survey' }, surveyBtn(p.zone)),
+    h('div', { class: 'opts', role: 'group', 'aria-label': 'Technology' }, h('div', { class: 'opt head' }, h('span', {}, 'Build'), h('span', {}, 'Cost'), h('span', {}, 'Time'), h('span', {}, 'Signups'), h('span', {}, 'Payback')), ...TECHS.map((x) => option(x, false)), ...rings),
+    ...body.filter((x): x is HTMLElement => !!x));
+  if (focused) (planEl.querySelector(`[data-f="${focused}"]`) as HTMLElement | null)?.focus();
+}
+function order(loan: boolean) {
+  const r = planRoute(); if (!plan || !r) return;
+  send({ k: 'build', ring: plan.ring, zone: plan.zone, tech: plan.tech, from: r.from, path: r.path, loan }); planKey = ''; refresh();
+}
+/** a zone chosen outside planning mode: who lives there, and the way in */
+function zoneDetail(id: string) {
+  const g = game, z = g.zones[zoneIndex(id)], d = ZONES[zoneIndex(id)], job = g.projects.find((p) => p.zone === id);
+  const key = JSON.stringify(['zone', id, z.subs, z.homes, z.seg, z.survey, z.survey > g.t, !!job, g.cash > SURVEY.cost]);
+  if (key === detailKey) { live?.(); return; }
+  detailKey = key;
+  const note = h('span', { class: 'aside' }, d.what);
+  detailEl.replaceChildren(h('div', { class: 'panel-title' }, d.name, note), zoneFacts(id),
+    h('div', { class: 'zone-acts' },
+      h('button', { class: 'btn primary', disabled: g.mode === 'patch', 'data-tip': g.mode === 'patch' ? 'Not tonight. Patch Day is one evening long.' : 'Compare what it would cost to reach this zone (P)', onclick: () => openPlan(id) }, 'Plan a build'),
+      z.seg ? h('button', { class: 'btn', onclick: () => select({ kind: 'link', id: z.seg }) }, 'Show its segment') : null, surveyBtn(id)),
+    h('p', { class: 'foot-note' }, z.contract ? `${d.anchor!.name} pays ${money(d.anchor!.fee)} a cycle.` : d.anchor ? `${d.anchor.name} would pay ${money(d.anchor.fee)} a cycle for ${d.anchor.wants}.` : d.growing ? `The builders finish about ${d.growing} homes a week.` : ''));
+  live = () => { const j = game.projects.find((p) => p.zone === id); if (j) text(note, `crew at work, live ${eta(game, j.end - game.t)}`); };
+  live();
+}
 
 // ---------------------------------------------------------------------------
 // detail panel: rebuilt only when what it offers changes, so buttons never move under the pointer
@@ -182,42 +317,49 @@ function buildDetail() {
       return;
     }
   }
+  if (selected.kind === 'zone') { zoneDetail(selected.id); return; }
+  if (selected.kind === 'link' && !linkOrder(g).includes(selected.id)) selected = { kind: 'link', id: g.flow.bottleneck };
   const id = selected.kind === 'link' ? selected.id : g.flow.bottleneck;
-  const si = sectorIndex(id), sec = si >= 0 ? g.sectors[si] : null;
-  const key = JSON.stringify([id, g.spare, g.job, !!g.lease, leaseLive(g), g.cash >= B.LEASE.cost, g.cash >= B.RADIO_JOB.cost, g.cash >= B.BACKHAUL_JOB.cost, sec?.upgraded, g.backhaulUpgraded, g.nextCommit, g.commit]);
+  const si = sectorIndex(g, id), sec = si >= 0 ? g.sectors[si] : null;
+  const key = JSON.stringify([id, g.spare, g.job, !!g.lease, leaseLive(g), g.cash >= B.LEASE.cost, g.cash >= (upgradeSpec(g, id)?.cost ?? 0), !!upgradeSpec(g, id), sec?.homes, g.repair, g.links.find((l) => l.id === id)?.cut, g.nextCommit, g.commit]);
   if (key === detailKey) { live?.(); return; }
   detailKey = key;
   const word = h('span', { class: 'aside' }), big = h('span', { class: 'mid-read' }), fill = h('i'), stat = h('span', { class: 'detail-stat' });
   const act = (label: string, hint: string, c: Command | null, tip?: string) => h('button', { class: 'choice-btn', disabled: !c, 'data-tip': tip, onclick: () => { if (c) send(c); } }, h('b', {}, label), h('span', {}, hint));
   const acts: HTMLElement[] = [];
-  const upgrade = (link: LinkId, done: boolean, spec: typeof B.RADIO_JOB, label: string, cap: number) => {
-    if (done) acts.push(act('New gear installed', `${num(cap)} Mbps`, null));
-    else if (g.job?.link === link) acts.push(act('Tech at work', `Swap-over ${eta(g, g.job.end - g.t)}`, null));
-    else acts.push(act(`${label} · ${money(spec.cost)}`, g.job ? `Tech is busy with ${linkName(g.job.link)}` : `To ${num(cap)} Mbps. Done ${eta(g, spec.seconds)}`, g.job || g.cash < spec.cost ? null : { k: 'upgrade', link }, `The field tech works for ${spec.seconds / 3600} hours. The link is dark for the last ${spec.darkS / 60} minutes, so think about what time that will be.`));
+  const zoneBtn = (zone: string) => acts.push(h('button', { class: 'choice-btn', onclick: () => { setTab('map'); select({ kind: 'zone', id: zone }); } }, h('b', {}, 'Show on the map'), h('span', {}, 'Zone, rings and other builds')));
+  const spec = upgradeSpec(g, id), upgradable = !!sec || ['backhaul', 'uplink', 'core'].includes(id);
+  const upgrade = () => {
+    if (g.job?.link === id) acts.push(act('Tech at work', `Done ${eta(g, g.job.end - g.t)}`, null));
+    else if (!spec) acts.push(act('New gear installed', `${num(linkOf(g.flow, id).cap)} Mbps`, null));
+    else acts.push(act(`${spec.name} · ${money(spec.cost)}`, g.job ? `Tech is busy with ${linkName(g.job.link)}` : `To ${num(spec.cap)} Mbps. Done ${eta(g, spec.seconds)}`, g.job || g.cash < spec.cost ? null : { k: 'upgrade', link: id }, `The field tech works for ${spec.seconds / 3600} hours.${spec.darkS ? ` The link is dark for the last ${spec.darkS / 60} minutes, so think about what time that will be.` : ''}`));
   };
-  if (sec) {
+  if (sec?.node === 'tower') {
     acts.push(g.spare.to === id ? act('Spare on its way', `Live at ${fmtTime(g.spare.until)}`, null)
       : g.spare.at === id && !g.spare.to ? act('Spare channel is here', `+${B.SPARE_CAP} Mbps`, null)
         : act('Move spare here', g.spare.to ? 'It is already moving' : `Free. +${B.SPARE_CAP} Mbps in ${B.SPARE_MOVE_S / 60} min`, g.spare.to ? null : { k: 'spare', to: id }, TIPS.spare));
-    upgrade(id, sec.upgraded, B.RADIO_JOB, 'New radio', B.SECTOR_CAP_NEW);
-  } else if (id === 'backhaul') {
+    upgrade();
+  } else if (sec) { upgrade(); zoneBtn(id.split(':')[0]); } else if (id === 'backhaul') {
     acts.push(g.lease ? act(leaseLive(g) ? 'Leased line is up' : 'Leased line ordered', leaseLive(g) ? `Until ${fmtTime(g.lease.until)}` : `Up at ${fmtTime(g.lease.from)}`, null)
       : act(`Lease a line · ${money(B.LEASE.cost)}`, `+${B.LEASE.cap} Mbps for 6 h, up in 30 min`, g.cash >= B.LEASE.cost ? { k: 'lease' } : null, 'Rented copper across town. Rain does not bother it. (L)'));
-    upgrade('backhaul', g.backhaulUpgraded, B.BACKHAUL_JOB, 'New dish', B.BACKHAUL_CAP_NEW);
+    upgrade();
   } else if (id === 'uplink') {
     acts.push(h('div', { class: 'stepper' }, h('span', { class: 'term', 'data-tip': `${TIPS.commit} Changes start with the next cycle, on Sunday at midnight.`, tabindex: 0 }, 'Next cycle\'s commit'),
       h('button', { class: 'btn', 'aria-label': 'Lower commit', disabled: g.nextCommit <= B.COMMIT_MIN, onclick: () => send({ k: 'commit', v: game.nextCommit - B.COMMIT_STEP }) }, '−'),
       h('b', {}, `${g.nextCommit} Mbps · ${money(g.nextCommit * B.COMMIT_PRICE)}`),
-      h('button', { class: 'btn', 'aria-label': 'Raise commit', disabled: g.nextCommit >= B.PORT_CAP, onclick: () => send({ k: 'commit', v: game.nextCommit + B.COMMIT_STEP }) }, '+')));
-  }
+      h('button', { class: 'btn', 'aria-label': 'Raise commit', disabled: g.nextCommit >= portCap(g), onclick: () => send({ k: 'commit', v: game.nextCommit + B.COMMIT_STEP }) }, '+')));
+    upgrade();
+  } else if (upgradable) upgrade();
+  else zoneBtn(id.split(':')[1]);
+  const own = g.links.find((l) => l.id === id);
   detailEl.replaceChildren(
-    h('div', { class: 'panel-title' }, sec ? `${linkName(id)} sector · ${B.SECTORS[si].area}` : linkName(id), word),
+    h('div', { class: 'panel-title' }, sec ? (sec.node === 'tower' ? `${linkName(id)} sector · ${sec.area}` : `${linkName(id)} · ${TECH[sec.tech].name}`) : linkName(id), word),
     h('div', { class: 'detail-read' }, big, h('div', { class: 'meter' }, fill)), stat,
-    h('p', { class: 'detail-text' }, sec ? `${B.SECTORS[si].homes} homes share this antenna.` : LINK_TEXT[id]),
+    h('p', { class: 'detail-text' }, sec ? `${sec.homes} homes share ${sec.tech === 'radio' ? 'this antenna' : 'this segment'}.` : LINK_TEXT[id] ?? (own?.cut ? `Cut: ${own.by}. ${g.repair?.link === id ? `Fixed around ${eta(g, g.repair.end - g.t)}.` : 'Waiting for the truck.'}` : 'Carries everything behind this site back towards the office.')),
     h('div', { class: 'choices' }, ...acts));
   live = () => {
     const l = linkOf(game.flow, id), tight = game.flow.bottleneck === id && l.u > 0.6;
-    text(word, l.cap <= 0 ? 'dark' : tight ? 'tightest link right now' : l.u >= 0.85 ? 'getting full' : 'has room');
+    text(word, l.cap <= 0 ? (own?.cut ? 'cut' : 'dark') : tight ? 'tightest link right now' : l.u >= 0.85 ? 'getting full' : 'has room');
     text(big, `${num(l.offered)} of ${num(l.cap)} Mbps`);
     fill.style.width = `${Math.min(100, l.u * 100)}%`; fill.style.background = utilColor(P, l.u);
     const bill = uplinkBill(game.samples, game.commit, B.COMMIT_PRICE, B.OVER_PRICE);
@@ -230,14 +372,16 @@ function buildDetail() {
 let queueKey = '';
 function updateQueue() {
   const g = game;
-  const key = JSON.stringify([g.calls.map((c) => c.uid), g.promises.length, selected]);
+  const key = JSON.stringify([g.calls.map((c) => c.uid), g.promises.length, selected, g.projects.map((p) => p.uid), g.links.map((l) => l.cut), g.repair?.link]);
   if (key !== queueKey) {
     queueKey = key;
     const items: HTMLElement[] = g.calls.map((c) => {
       const d = callDef(c.def), on = selected.kind === 'call' && selected.uid === c.uid;
       return h('button', { class: `q-item${on ? ' on' : ''}`, onclick: () => select({ kind: 'call', uid: c.uid }) }, h('span', { class: 'q-tag' }, 'Call'), h('b', {}, d.who), h('span', { class: 'q-about' }, d.about), h('span', { class: 'q-left', 'data-uid': c.uid }));
     });
+    for (const l of g.links) if (l.cut) items.push(h('button', { class: `q-item${selected.kind === 'link' && selected.id === l.id ? ' on' : ''}`, onclick: () => select({ kind: 'link', id: l.id }) }, h('span', { class: 'q-tag crit' }, 'Cut'), h('b', {}, linkName(l.id)), h('span', { class: 'q-about' }, g.repair?.link === l.id ? `truck sent, fixed ${eta(g, g.repair.end - g.t)}` : 'waiting for the truck'), h('span')));
     for (const p of g.promises) items.push(h('div', { class: 'q-item promise' }, h('span', { class: 'q-tag' }, 'Promise'), h('b', {}, callDef(p.def).who), h('span', { class: 'q-about' }, `${linkName(p.sector)} green by ${fmtTime(p.due)}`), h('span', { class: 'q-left' }, `+${p.win}/−${-p.lose}`)));
+    for (const p of g.projects) items.push(h('button', { class: `q-item${selected.kind === 'zone' && selected.id === p.zone ? ' on' : ''}`, onclick: () => { setTab('map'); select({ kind: 'zone', id: p.zone }); } }, h('span', { class: 'q-tag' }, 'Crew'), h('b', {}, ZONES[zoneIndex(p.zone)].name), h('span', { class: 'q-about' }, `${p.ring ? 'ring' : TECH[p.tech].name.toLowerCase()}, live ${eta(g, p.end - g.t)}`), h('span')));
     if (!items.length) items.push(h('div', { class: 'q-none' }, 'Nobody is waiting on the line.'));
     queueEl.replaceChildren(...items);
   }
@@ -268,10 +412,10 @@ function refresh() {
   text(mRoom, `${num(room)} Mbps`); text(mWorst, `${g.today.worst.toFixed(0)} ms`);
   const total = f.uplink.served;
   text(dayAside, `Mbps · ${num(total)} now`);
-  text(T.subs.b, String(homes)); text(T.traffic.b, `${num(total)}`); text(T.room.b, num(room)); cls(T.room.b, room < 40 ? 'crit' : room < 100 ? 'warn' : '');
+  text(T.subs.b, num(homesOf(g))); text(T.traffic.b, `${num(total)}`); text(T.room.b, num(room)); cls(T.room.b, room < 40 ? 'crit' : room < 100 ? 'warn' : '');
   text(T.tix.b, String(g.tickets.length)); cls(T.tix.b, g.tickets.length > 12 ? 'crit' : g.tickets.length > 4 ? 'warn' : '');
   const rep = reputation(g); text(T.rep.b, rep.toFixed(0)); cls(T.rep.b, rep < 40 ? 'crit' : rep < 55 ? 'warn' : '');
-  const prof = projectedProfit(g); text(T.profit.b, money(prof)); cls(T.profit.b, prof < 0 ? 'crit' : '');
+  const prof = projectedProfit(g); text(T.profit.b, money(prof)); cls(T.profit.b, prof < 0 ? 'crit' : ''); text(mapAside, `${Math.round(coverage(g) * 100)}% of homes covered${g.loans.length ? ` · ${money(owed(g))} owed, ${money(g.loans.reduce((a, l) => a + l.payment, 0))} due Sunday` : ''}`);
 
   // burst
   const left = burstLeftMin(g.samples, g.commit), all = freeSamples() * 5;
@@ -294,6 +438,7 @@ function refresh() {
     if (c.el.dataset.tip !== tip) c.el.dataset.tip = tip;
   });
 
+  if (rows.length !== g.sectors.length || rows.some((r, i) => r.id !== g.sectors[i].id)) { rows = g.sectors.map((s) => rows.find((r) => r.id === s.id) ?? makeRow(s.id, s.name)); rowsEl.replaceChildren(...rows.map((r) => r.el)); boardPanel.classList.toggle('grown', rows.some((r) => r.id.includes(':'))); }
   rows.forEach((r, i) => {
     const l = f.sectors[i], s = g.sectors[i];
     r.fill.style.width = `${Math.min(100, l.u * 100)}%`; r.fill.style.background = utilColor(P, l.u);
@@ -308,8 +453,8 @@ function refresh() {
 
   const alarm = performance.now() < alarmUntil && f.status !== 'normal';
   cls(dalePanel, `coach${alarm ? ' alert' : ''}`); text(daleTag, alarm ? 'Alarm' : 'Dale, NOC'); text(daleText, alarm ? alarmText : g.dale.text);
-  updateQueue(); buildDetail(); updateLog();
-  drawDay(dayCanvas, g, P);
+  updateQueue(); buildDetail(); buildPlan(); updateLog();
+  if (dayCanvas.clientWidth) drawDay(dayCanvas, g, P);
   audio.load(linkOf(f, f.bottleneck).u);
 }
 
@@ -321,6 +466,7 @@ function updateLog() {
     if (l.level === 'crit' || l.level === 'warn') unread++;
     if (l.level === 'crit') { alarmText = l.text; alarmUntil = performance.now() + 9000; audio.alarm(); }
     if (l.level === 'good') audio.good();
+    if (l.text.includes('Signups are open') || l.text.includes('has been moved over')) audio.handshake();
     if (l.text.startsWith('Call waiting')) audio.ring();
   }
   logSeen = game.logN;
@@ -352,6 +498,7 @@ function frame(now: number) {
   const moving = running ? dt : 0;
   if (latCanvas.clientWidth) { drawLatency(latCanvas, game, P); strip.draw(stripCanvas, game.flow, P, moving, calm.matches); }
   if (tab === 'net' && net.el.clientWidth) net.draw(game, P, selected.kind === 'link' ? selected.id : null, moving, calm.matches);
+  if (tab === 'map' && county.el.clientWidth) county.draw(game, P, selected.kind === 'zone' ? selected.id : null, overlay_, drawing(), moving, calm.matches);
   if (now - lastPanel > 100) { lastPanel = now; refresh(); }
 }
 
@@ -374,7 +521,7 @@ const stars = (n: number) => h('span', { class: 'stars', role: 'img', 'aria-labe
 
 function play(g: Game, s = 1) {
   game = g; started = true; acc = 0; logSeen = 0; unread = 0; alarmSeen = g.alarm.serial; alarmUntil = 0; savedHour = Math.floor(g.t / 3600); outlookKey = ''; queueKey = ''; detailKey = '';
-  selected = { kind: 'link', id: 'east' };
+  closePlan(); selected = { kind: 'link', id: sectorIndex(g, 'east') >= 0 ? 'east' : g.flow.bottleneck };
   logEl.replaceChildren(); updateLog(); alarmUntil = 0; unread = 0; text(logTab, 'Alarm log');
   closeSheet(); refresh(); strip.prime(g.flow, stripCanvas.clientWidth);
   if (g.phase === 'report') showReport(g.report!); else setSpeed(s);
@@ -398,11 +545,11 @@ function showMenu() {
     h('h1', {}, 'Glass ', h('b', {}, 'Lines')),
     h('p', { class: 'lead' }, 'Run a small internet provider. Everybody in town wants the same thing at 20:00, and you did not buy that much of it. Spend money now, or squeeze one more evening out of what is already there.'),
     h('div', { class: 'campaign-card' },
-      h('div', {}, h('span', { class: 'num' }, 'ONE BILLING WEEK'), h('span', { class: 'nm' }, 'Millbrook Broadband'), h('span', { class: 'tg' }, 'One tower, 180 homes, $150,000. Seven evenings share one burst budget. Runs on week after week.')),
+      h('div', {}, h('span', { class: 'num' }, 'ONE BILLING WEEK'), h('span', { class: 'nm' }, 'Millbrook Broadband'), h('span', { class: 'tg' }, 'One tower, 180 homes, $150,000 and a county that mostly belongs to Vastband. Runs on week after week.')),
       h('div', { class: 'campaign-actions' },
         liveWeek ? h('button', { class: 'btn primary', onclick: () => { closeSheet(); setSpeed(lastSpeed); } }, 'Resume')
-          : saved ? h('button', { class: 'btn primary', onclick: () => play(saved, saved.phase === 'run' ? 1 : 0) }, `Continue: ${DAYS[dayOf(saved.t - (saved.phase === 'report' ? 1 : 0))].slice(0, 3)}, week ${saved.cycle}`) : null,
-        h('button', { class: `btn${liveWeek || saved ? '' : ' primary'}`, onclick: () => showBrief('week') }, 'New week'), best.week ? stars(best.week) : null)),
+          : saved && !saved.over ? h('button', { class: 'btn primary', onclick: () => play(saved, saved.phase === 'run' ? 1 : 0) }, `Continue: ${DAYS[dayOf(saved.t - (saved.phase === 'report' ? 1 : 0))].slice(0, 3)}, week ${saved.cycle}`) : null,
+        h('button', { class: `btn${liveWeek || (saved && !saved.over) ? '' : ' primary'}`, onclick: () => showBrief('week') }, 'New week'), best.week ? stars(best.week) : null)),
     h('div', { class: 'campaign-card plain' },
       h('div', {}, h('span', { class: 'num' }, 'ONE EVENING'), h('span', { class: 'nm' }, 'Patch Day'), h('span', { class: 'tg' }, 'A 140 GB game update, 90 minutes of burst left, and ten hours on the clock. Two to three minutes at 1×.')),
       h('div', { class: 'campaign-actions' }, mid && game.mode === 'patch' ? h('button', { class: 'btn primary', onclick: () => { closeSheet(); setSpeed(lastSpeed); } }, 'Resume') : null, h('button', { class: 'btn', onclick: () => showBrief('patch') }, 'Play Patch Day'), best.patch ? stars(best.patch) : null)),
@@ -416,15 +563,16 @@ function exportSave(g: Game) {
 }
 
 function showBrief(mode: Mode) {
-  const replace = mode === 'week' && Save.loadSave();
+  const old = Save.loadSave(), replace = mode === 'week' && old && !old.over;
   openSheet(true,
     h('div', { class: 'eyebrow' }, mode === 'patch' ? 'One evening · Tuesday 16:00 to 02:00' : 'Monday, 16:00'),
     h('h2', {}, mode === 'patch' ? 'Patch Day' : 'You have the board'),
     h('p', { class: 'lead' }, mode === 'patch' ? 'At 17:30 every console in town starts pulling down 140 GB. Somebody else spent most of this week\'s burst budget yesterday. They have since left the industry.' : 'The co-op has changed hands, and the hands are yours. The town is about to come home, sit down and press play.'),
     h('ol', { class: 'brief' },
       h('li', {}, h('b', {}, 'Keep the big number green.'), ' It is how long the worst-off customers wait. It climbs slowly, then suddenly.'),
-      h('li', {}, h('b', {}, 'Find the tightest link.'), ' The network diagram marks it. Fixing any other link does nothing.'),
-      h('li', {}, h('b', {}, 'Choose what it costs.'), ' Limits cost goodwill. Going above your commit spends burst budget. New capacity costs cash.')),
+      h('li', {}, h('b', {}, 'Find the tightest link.'), ' It is named next to the big number. Fixing any other link does nothing.'),
+      h('li', {}, h('b', {}, 'Choose what it costs.'), ' Limits cost goodwill. Going above your commit spends burst budget. New capacity costs cash.'),
+      mode === 'week' ? h('li', {}, h('b', {}, 'Grow when you are ready.'), ' Choose a zone on the map to see what reaching it would cost. Nobody will make you.') : null),
     h('p', { class: 'foot-note' }, 'Anything with a dotted underline explains itself. Space pauses, and you can change things while paused.'),
     replace ? h('p', { class: 'foot-note warn' }, 'Starting a new week replaces your saved one.') : null,
     h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => showMenu() }, 'Back'), h('button', { class: 'btn primary', onclick: () => { const g = newGame(mode, newSeed()); play(g); Save.autosave(g); } }, 'Take the board')));
@@ -439,7 +587,7 @@ function showGuides() {
 
 function showReport(r: Report) {
   setSpeed(0);
-  const n = r.goals.filter((x) => x.done).length;
+  const n = r.bankrupt ? 0 : r.goals.filter((x) => x.done).length;
   Save.saveStars(r.mode, n);
   Save.autosave(game);
   const st = (l: string, v: string, c = '') => h('div', { class: 'stat' }, h('span', {}, l), h('b', { class: c }, v));
@@ -451,17 +599,19 @@ function showReport(r: Report) {
   showC();
   openSheet(false,
     h('div', { class: 'eyebrow' }, r.mode === 'patch' ? 'Wednesday, 02:00' : `Sunday night, week ${r.cycle}`),
-    h('div', { class: 'report-head' }, h('h2', {}, r.mode === 'patch' ? 'End of shift' : 'Weekly report'), stars(n)),
+    h('div', { class: 'report-head' }, h('h2', {}, r.bankrupt ? 'Bankrupt' : r.mode === 'patch' ? 'End of shift' : 'Weekly report'), stars(n)),
+    r.bankrupt ? h('p', { class: 'lead crit' }, `Sunday's payments left the account at ${money(game.cash)}. The bank has sent someone to collect the keys, and a van for the router.`) : null,
     h('ul', { class: 'goal-list' }, ...r.goals.map((x) => h('li', { class: x.done ? 'done' : 'miss' }, h('b', {}, x.done ? 'Done' : 'Missed'), x.text))),
-    h('div', { class: 'report-grid' }, st('Reputation', r.goodwill.toFixed(0)), st('Time in the red', hm(r.redMin), r.redMin > 60 ? 'crit' : ''), st('Worst latency', `${r.worst.toFixed(0)} ms`), st('Tickets', String(r.tickets)), st(r.burstLeft >= 0 ? 'Burst left' : 'Burst overspent', hm(r.burstLeft), r.burstLeft < 0 ? 'crit' : '')),
+    h('div', { class: 'report-grid' }, ...(r.mode === 'week' ? [st('Subscribers', `${num(r.subs)} (${r.joined < 0 ? '−' : '+'}${Math.abs(r.joined)})`), st('County covered', `${Math.round(r.coverage * 100)}%`), ...(r.owed ? [st('Still owed', money(r.owed))] : []), ...(r.cuts ? [st('Line cuts', String(r.cuts), 'warn')] : [])] : []), st('Reputation', r.goodwill.toFixed(0)), st('Time in the red', hm(r.redMin), r.redMin > 60 ? 'crit' : ''), st('Worst latency', `${r.worst.toFixed(0)} ms`), st('Tickets', String(r.tickets)), st(r.burstLeft >= 0 ? 'Burst left' : 'Burst overspent', hm(r.burstLeft), r.burstLeft < 0 ? 'crit' : '')),
     h('div', { class: 'report-cols' },
-      r.mode === 'week' ? h('table', { class: 'week' }, h('tbody', {}, row(`Plan fees, ${homes} homes`, r.income), ...r.fixed.map((x) => row(x.name, -x.amount)), row(`Uplink commit, ${r.commit} Mbps`, -r.commitCost), row('Uplink overage', -r.overCost), row('Calls and credits', -r.calls),
-        h('tr', { class: 'sum' }, h('td', {}, 'Profit this cycle'), h('td', {}, money(r.profit))), r.equipment ? row('Equipment bought', -r.equipment) : '')) : null,
+      r.mode === 'week' ? h('table', { class: 'week' }, h('tbody', {}, row('Plan fees and contracts', r.income), r.installs ? row('Installation fees', r.installs) : '', r.running ? row('Sites, lines and repairs', -r.running) : '', r.loans ? row('Loan payments', -r.loans) : '', ...r.fixed.map((x) => row(x.name, -x.amount)), row(`Uplink commit, ${r.commit} Mbps`, -r.commitCost), row('Uplink overage', -r.overCost), row('Calls and credits', -r.calls),
+        h('tr', { class: 'sum' }, h('td', {}, 'Profit this cycle'), h('td', {}, money(r.profit))), r.equipment ? row('Equipment bought', -r.equipment) : '', r.build ? row('Spent on building', -r.build) : '')) : null,
       h('div', {}, h('h3', {}, 'The billing meter'), meter, h('p', { class: 'foot-note' }, 'Grey: the highest 5%, forgiven. ', r.over > 0 ? `The billed reading is ${Math.round(r.over)} Mbps above the commit: ${money(r.overCost)} extra.` : 'The billed reading is within the commit, so there is nothing extra to pay.'))),
     h('div', {}, h('h3', {}, 'Worth considering'), h('ul', { class: 'goals' }, ...r.tips.map((t) => h('li', {}, t)))),
-    r.mode === 'week' ? h('div', { class: 'stepper' }, h('span', {}, 'Commit for next week'), h('button', { class: 'btn', 'aria-label': 'Lower commit', onclick: () => step(-B.COMMIT_STEP) }, '−'), commitB, h('button', { class: 'btn', 'aria-label': 'Raise commit', onclick: () => step(B.COMMIT_STEP) }, '+')) : null,
+    r.mode === 'week' && !r.bankrupt ? h('div', { class: 'stepper' }, h('span', {}, 'Commit for next week'), h('button', { class: 'btn', 'aria-label': 'Lower commit', onclick: () => step(-B.COMMIT_STEP) }, '−'), commitB, h('button', { class: 'btn', 'aria-label': 'Raise commit', onclick: () => step(B.COMMIT_STEP) }, '+')) : null,
     h('div', { class: 'actions' }, h('button', { class: 'btn', onclick: () => showMenu() }, 'Menu'),
       r.mode === 'patch' ? h('button', { class: 'btn primary', onclick: () => play(newGame('patch', newSeed())) }, 'Try the evening again')
+        : r.bankrupt ? h('button', { class: 'btn primary', onclick: () => showBrief('week') }, 'Start again')
         : h('button', { class: 'btn primary', onclick: () => { apply(game, { k: 'next' }); play(game); Save.autosave(game); } }, `Start week ${r.cycle + 1}`)));
   drawMeter(meter, r.samples, r.commit, r.p95, P);
 }
@@ -472,8 +622,9 @@ function showReport(r: Report) {
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (!overlay.hidden) { if (e.key === 'Escape' && started && game.phase === 'run') { closeSheet(); } return; }
+  if (e.key === 'Escape' && plan) { closePlan(); return; }
   const onBtn = (e.target as HTMLElement).tagName === 'BUTTON';
-  const id = selected.kind === 'link' ? selected.id : 'east', si = sectorIndex(id);
+  const id = selected.kind === 'link' ? selected.id : 'east', si = sectorIndex(game, id), LINKS = linkOrder(game);
   const k = e.key.toLowerCase(), who = e.shiftKey ? 'all' : si >= 0 ? id : 'all';
   const cur = game.sectors[Math.max(0, si)];
   const cycle = <T,>(xs: readonly T[], v: T) => xs[(xs.indexOf(v) + 1) % xs.length];
@@ -488,7 +639,10 @@ window.addEventListener('keydown', (e) => {
     case 'b': send({ k: 'hold', on: !game.hold }); break;
     case 'l': send({ k: 'lease' }); break;
     case 'a': send({ k: 'auto', on: !game.auto }); break;
-    case 'n': setTab(tab === 'net' ? 'log' : 'net'); break;
+    case 'n': setTab(cycle(['map', 'net', 'log'] as const, tab)); break;
+    case 'o': setTab('map'); setOverlay(cycle(OVERLAYS.map((o) => o[0]), overlay_)); break;
+    case 'e': setBig(!big); break;
+    case 'p': if (plan) closePlan(); else openPlan(selected.kind === 'zone' ? selected.id : 'riverside'); break;
     case 'm': toggleSound(); break;
     case 'g': showGuides(); break;
   }
@@ -502,6 +656,6 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && sta
 // boot
 // ---------------------------------------------------------------------------
 document.fonts?.ready.then(() => { P = readPalette(); });
-setView('watch'); setSpeed(0);
+setView('watch'); setSpeed(0); setTab('map'); setOverlay('coverage');
 showMenu();
 requestAnimationFrame(frame);
