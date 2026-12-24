@@ -1,0 +1,21 @@
+{
+  "name": "glass-lines",
+  "version": "0.1.0",
+  "description": "ISP operations game, set in the same county as Sixty Hertz",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:single": "tsc --noEmit && vite build --mode single",
+    "test": "tsx --test tests/*.test.ts",
+    "balance": "tsx scripts/balance.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.6",
+    "vite-plugin-singlefile": "^2.3.4"
+  },
+  "private": true,
+  "type": "module"
+}

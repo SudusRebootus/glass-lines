@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- Glass Lines: three fibers leaving one node, on the Sixty Hertz control-room panel -->
+  <rect x="2" y="2" width="60" height="60" rx="12" fill="#0d1317" stroke="#283741" stroke-width="3"/>
+  <path d="M14 32 H52 M14 32 C 28 32, 30 17, 52 17 M14 32 C 28 32, 30 47, 52 47" fill="none" stroke="#5cc6d4" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="14" cy="32" r="5" fill="#d8e1e7"/>
+</svg>
