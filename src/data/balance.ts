@@ -53,11 +53,11 @@ export const BACKLOG_DRAIN_S = 75 * 60;
 export const BACKLOG_MAX_MBPS_PER_HOME = 2.6;
 
 // ---- the network on day one ------------------------------------------------
-export interface SectorDef { id: string; name: string; area: string; homes: number; mul: Record<TrafficClass, number> }
-export const SECTORS: SectorDef[] = [
-  { id: 'north', name: 'North', area: 'Orchard Hill', homes: 58, mul: { streaming: 1.0, gaming: 0.5, downloads: 0.6, work: 1.0, other: 1.0 } },
-  { id: 'east', name: 'East', area: 'Fairlane Park', homes: 66, mul: { streaming: 1.02, gaming: 1.7, downloads: 1.5, work: 0.6, other: 1.1 } },
-  { id: 'south', name: 'South', area: 'Downtown', homes: 56, mul: { streaming: 0.95, gaming: 0.8, downloads: 0.9, work: 2.2, other: 1.2 } },
+/** the first tower's three antennas; each one serves the zone of the same id */
+export const SECTORS: { id: string; name: string; area: string; homes: number }[] = [
+  { id: 'north', name: 'North', area: 'Orchard Hill', homes: 58 },
+  { id: 'east', name: 'East', area: 'Fairlane Park', homes: 66 },
+  { id: 'south', name: 'South', area: 'Downtown', homes: 56 },
 ];
 export const SECTOR_CAP = 230;
 export const SECTOR_CAP_NEW = 400;

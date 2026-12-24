@@ -18,7 +18,7 @@ export class PacketStrip {
   prime(f: Flow, w: number) {
     if (w < 60) return;
     this.pkts = []; this.drops = [];
-    const u = Math.min(1.6, Math.max(...[...f.sectors, f.backhaul, f.core, f.uplink].map((l) => l.u)));
+    const u = Math.min(1.6, Math.max(...[...f.sectors, ...f.links, f.core, f.uplink].map((l) => l.u)));
     const gate = Math.round(w * 0.74), slots = Math.max(3, Math.floor((gate - 14) / GAP) * LANES);
     for (let i = 0; i < 600; i++) this.move(u, 0.03, gate, slots, w, f);
   }
@@ -26,7 +26,7 @@ export class PacketStrip {
   draw(c: HTMLCanvasElement, f: Flow, P: Palette, dt: number, still: boolean) {
     const { ctx, w, h } = fit(c);
     if (w < 60) return;
-    const link = [...f.sectors, f.backhaul, f.core, f.uplink].find((l) => l.id === f.bottleneck)!;
+    const link = [...f.sectors, ...f.links, f.core, f.uplink].find((l) => l.id === f.bottleneck)!;
     const u = Math.min(1.6, link.u);
     const gate = Math.round(w * 0.74), top = 8, bot = h - 16, lh = (bot - top) / LANES;
     const slots = Math.max(3, Math.floor((gate - 14) / GAP) * LANES);

@@ -11,7 +11,7 @@ export interface EventDef {
   hours: number;
   /** extra Mbps per home at full strength */
   add?: Partial<Record<TrafficClass, number>>;
-  /** how strongly each sector takes part */
+  /** how strongly each zone takes part, 1 when not listed */
   sectors?: Record<string, number>;
   /** short synchronized bump: hours after start, length, and extra strength */
   spike?: { atH: number; lenH: number; add: Partial<Record<TrafficClass, number>> };
@@ -26,7 +26,7 @@ export interface EventDef {
 export const EVENTS: EventDef[] = [
   {
     id: 'patch', name: 'Game update', short: 'PATCH', firstDay: 1, startH: 17.5, hours: 5, ramp: 0.12,
-    add: { downloads: 1.45 }, sectors: { north: 0.45, east: 1.55, south: 0.7 },
+    add: { downloads: 1.45 }, sectors: { north: 0.45, east: 1.55, south: 0.7, college: 1.6, lake: 0.4, hospital: 0.5 },
     notice: 'Hollow Kingdoms 4 ships a 140 GB update at 17:30. The patch notes say "minor fixes".',
   },
   {

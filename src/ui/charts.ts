@@ -1,6 +1,6 @@
-import { AMBER_MS, CLASSES, DAY_S, GREEN_MS, PORT_CAP, SAMPLE_S, type TrafficClass } from '../data/balance';
+import { AMBER_MS, CLASSES, DAY_S, GREEN_MS, SAMPLE_S, type TrafficClass } from '../data/balance';
 import { freeSamples } from '../sim/billing';
-import { backhaulCap } from '../sim/engine';
+import { backhaulCap, portCap } from '../sim/engine';
 import { eventDef, forecastTotal } from '../sim/traffic';
 import type { Game, Status } from '../sim/types';
 
@@ -73,11 +73,15 @@ export function drawDay(c: HTMLCanvasElement, g: Game, P: Palette) {
   const { ctx, w, h } = fit(c);
   if (w < 80 || h < 60) return;
   const t0 = g.today.day * DAY_S;
-  const left = 44, right = w - 6, top = 20, bot = h - 20, ymax = 1050;
+  const left = 44, right = w - 6, top = 20, bot = h - 20;
+  const ahead: number[] = []; for (let q = 0; q <= 144; q++) ahead.push(forecastTotal(g, t0 + q * 600 - (q === 144 ? 1 : 0)));
+  // the scale grows with the town, in steps, so it does not breathe
+  const need = Math.max(g.commit, ...ahead) * 1.12, ymax = need <= 1050 ? 1050 : Math.ceil(need / 500) * 500 + 50, tick = ymax <= 1050 ? 250 : ymax <= 2600 ? 500 : 1000, port = portCap(g);
   const x = (t: number) => left + ((t - t0) / DAY_S) * (right - left);
   const y = (v: number) => bot - (Math.min(v, ymax) / ymax) * (bot - top);
   ctx.font = `10px ${P.mono}`; ctx.lineWidth = 1; ctx.strokeStyle = P.line; ctx.fillStyle = P.faint; ctx.textAlign = 'right';
-  for (let v = 0; v <= 1000; v += 250) { const yy = Math.round(y(v)) + 0.5; line(ctx, left, yy, right, yy); ctx.fillText(num(v), left - 5, yy + 3); }
+  const every = Math.max(1, Math.ceil(14 / (y(0) - y(tick)))); // fewer figures when the chart is short
+  for (let v = 0; v <= ymax; v += tick * every) { const yy = Math.round(y(v)) + 0.5; line(ctx, left, yy, right, yy); ctx.fillText(num(v), left - 5, yy + 3); }
   for (let hr = 0; hr <= 24; hr += w < 460 ? 6 : 4) { ctx.textAlign = hr === 24 ? 'right' : hr === 0 ? 'left' : 'center'; ctx.fillText(`${String(hr % 24).padStart(2, '0')}:00`, x(t0 + hr * 3600), h - 5); }
 
   // known events: a labelled bracket along the top
@@ -109,19 +113,23 @@ export function drawDay(c: HTMLCanvasElement, g: Game, P: Palette) {
 
   // forecast, whole day
   ctx.beginPath();
-  for (let q = 0; q <= 144; q++) { const t = t0 + q * 600 - (q === 144 ? 1 : 0); const yy = y(forecastTotal(g, t)); if (q) ctx.lineTo(x(t), yy); else ctx.moveTo(x(t), yy); }
+  for (let q = 0; q <= 144; q++) { const t = t0 + q * 600 - (q === 144 ? 1 : 0); const yy = y(ahead[q]); if (q) ctx.lineTo(x(t), yy); else ctx.moveTo(x(t), yy); }
   ctx.setLineDash([5, 4]); ctx.strokeStyle = P.ink; ctx.globalAlpha = 0.75; ctx.lineWidth = 1.5; ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
 
   // limits: uplink port, backhaul (dips with the weather), commit
+  let lx = left + 4; // side by side, because the three limits can sit close together
   const label = (s: string, yy: number, col: string) => {
     ctx.textAlign = 'left'; const tw = ctx.measureText(s).width;
-    ctx.fillStyle = P.panel; ctx.globalAlpha = 0.85; ctx.fillRect(left + 4, yy - 13, tw + 6, 12); ctx.globalAlpha = 1; ctx.fillStyle = col; ctx.fillText(s, left + 7, yy - 3);
+    ctx.fillStyle = P.panel; ctx.globalAlpha = 0.85; ctx.fillRect(lx, yy - 13, tw + 6, 12); ctx.globalAlpha = 1; ctx.fillStyle = col; ctx.fillText(s, lx + 3, yy - 3); lx += tw + 16;
   };
   ctx.lineWidth = 1.5; ctx.strokeStyle = P.dim;
-  line(ctx, left, y(PORT_CAP), right, y(PORT_CAP)); label(`uplink port ${num(PORT_CAP)}`, y(PORT_CAP) + 14, P.dim);
+  if (port <= ymax) { line(ctx, left, y(port), right, y(port)); label(`uplink port ${num(port)}`, y(port) + 14, P.dim); }
+  // the backhaul limits the total only while everyone is behind it
+  if (g.flow.via.every((v) => v?.includes(0))) {
   ctx.beginPath();
   for (let q = 0; q <= 288; q++) { const t = t0 + q * 300; const yy = y(backhaulCap(g, t, t <= g.t)); if (q) ctx.lineTo(x(t), yy); else ctx.moveTo(x(t), yy); }
   ctx.stroke(); label(`backhaul ${num(backhaulCap(g, t0, false))}`, y(backhaulCap(g, t0, false)), P.dim);
+  }
   ctx.strokeStyle = P.accent; line(ctx, left, y(g.commit), right, y(g.commit)); label(`commit ${num(g.commit)}`, y(g.commit), P.accent);
   const nx = Math.round(x(g.t)) + 0.5;
   ctx.lineWidth = 1; ctx.strokeStyle = P.ink; line(ctx, nx, top, nx, bot);

@@ -1,6 +1,6 @@
 // What the town asks for: smooth daily curves, plus events, plus a wandering noise term.
 import {
-  CLASSES, CURVES, CYCLE_S, DAY_MUL, DAY_S, DOWNLOAD_PASS, PER_HOME, SECTORS, STREAM_PASS, WEEKEND_DAY_MUL,
+  CLASSES, CURVES, CYCLE_S, DAY_MUL, DAY_S, DOWNLOAD_PASS, STREAM_PASS, WEEKEND_DAY_MUL,
   type TrafficClass,
 } from '../data/balance';
 import { EVENTS, type EventDef } from '../data/events';
@@ -35,15 +35,14 @@ export function curveAt(c: TrafficClass, t: number): number {
   return Math.min(1.12, base * m);
 }
 
-/** Mbps one sector asks for in one class, before any shaping */
+/** Mbps one segment asks for in one class, before any shaping. Weights are cached on the segment */
 export function demand(g: Pick<Game, 'events' | 'sectors'>, s: number, c: number, t: number, real: boolean): number {
-  const def = SECTORS[s], cls = CLASSES[c];
-  let v = def.homes * PER_HOME[cls] * def.mul[cls] * curveAt(cls, t);
-  if (real) v *= Math.max(0.5, 1 + g.sectors[s].noise[c]);
+  const sec = g.sectors[s], cls = CLASSES[c];
+  let v = sec.w[c] * curveAt(cls, t);
+  if (real) v *= Math.max(0.5, 1 + sec.noise[c]);
   for (const e of g.events) {
     if (t < e.start - 7200 || t > e.end + 7200) continue;
-    const d = eventDef(e.def);
-    const w = def.homes * (d.sectors?.[def.id] ?? 1);
+    const d = eventDef(e.def), w = sec.ev[e.def] ?? 0;
     const a = d.add?.[cls];
     if (a) v += w * a * eventStrength(e, t, real);
     const b = d.spike?.add[cls];
@@ -52,7 +51,7 @@ export function demand(g: Pick<Game, 'events' | 'sectors'>, s: number, c: number
   return v;
 }
 
-/** share of backhaul capacity the weather leaves standing */
+/** share of radio capacity the weather leaves standing */
 export function weatherFactor(g: Pick<Game, 'events'>, t: number, real: boolean): number {
   let f = 1;
   for (const e of g.events) {
@@ -77,6 +76,14 @@ export function forecastTotal(g: Game, t: number, shaped = false): number {
   let sum = 0;
   for (let s = 0; s < g.sectors.length; s++) sum += forecastSector(g, s, t, shaped);
   return sum;
+}
+
+/** forecast on any link, following the routes traffic takes right now */
+export function forecastLink(g: Game, id: string, t: number, shaped = false): number {
+  const i = g.links.findIndex((l) => l.id === id), s = g.sectors.findIndex((x) => x.id === id);
+  if (s >= 0) return forecastSector(g, s, t, shaped);
+  if (i < 0) return forecastTotal(g, t, shaped);
+  return g.sectors.reduce((a, _, k) => a + (g.flow.via[k]?.includes(i) ? forecastSector(g, k, t, shaped) : 0), 0);
 }
 
 /** forecast minutes above the commit on each day of this cycle, as if nothing were limited */

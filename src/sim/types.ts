@@ -1,5 +1,6 @@
 import type { DownloadPolicy, StreamPolicy } from '../data/balance';
 import type { TicketCause } from '../data/dialogue';
+import type { Tech } from '../data/tech';
 import type { RngState } from './rng';
 
 export type LinkId = string; // a sector id, or 'backhaul' | 'core' | 'uplink'
@@ -7,8 +8,12 @@ export type Mode = 'week' | 'patch';
 export type Level = 'info' | 'warn' | 'crit' | 'good' | 'ticket';
 export type Status = 'normal' | 'congested' | 'degraded' | 'outage';
 
+/** one access segment: everyone on it shares its capacity */
 export interface Sector {
-  id: string;
+  id: string; name: string; area: string;
+  tech: Tech; node: string;
+  /** cached from its zones: homes, demand weight per class, homes weighted per event */
+  homes: number; w: number[]; ev: Record<string, number>;
   streaming: StreamPolicy;
   downloads: DownloadPolicy;
   /** held downloads, megabits */
@@ -20,19 +25,40 @@ export interface Sector {
   /** Dale's shaping stage while Auto is on */
   autoStage: number;
 }
+export interface NetNode { id: string; name: string; at: string; dsl?: boolean }
+/** a line from node a towards node b. Rings carry traffic only when a primary line is down */
+export interface Link { id: string; a: string; b: string; kind: Tech | 'dish'; cap: number; path: string[]; ring: boolean; cut: boolean; by: string }
+export interface Zone {
+  homes: number; subs: number;
+  /** segment serving it, or '' */
+  seg: string;
+  /** how the real interest differs from the forecast; a survey reveals it */
+  luck: number;
+  /** when the survey is done; 0 for none */
+  survey: number;
+  signal: number;
+  contract: boolean;
+}
+export interface Project { uid: number; ring: boolean; zone: string; tech: Tech; from: string; path: string[]; start: number; end: number; cost: number }
+export interface Repair { link: string; start: number; arrive: number; end: number; path: string[] }
+export interface Loan { principal: number; payment: number; left: number }
 export interface LinkFlow { id: LinkId; offered: number; cap: number; served: number; u: number; loss: number; ms: number }
 export interface Flow {
   sectors: LinkFlow[];
+  /** in the same order as Game.links; the first is the backhaul */
+  links: LinkFlow[];
   backhaul: LinkFlow; core: LinkFlow; uplink: LinkFlow;
   /** per sector, end to end */
   ms: number[]; loss: number[];
   /** carried to the internet, by traffic class */
   carried: number[];
   headline: number; headLoss: number;
+  /** per sector: indexes into links on its way to the office, null when cut off */
+  via: (number[] | null)[];
   bottleneck: LinkId; status: Status;
 }
 export interface EventInst { def: string; start: number; end: number; shift: number; mag: number }
-export interface Job { link: LinkId; start: number; end: number }
+export interface Job { link: LinkId; start: number; end: number; /** seconds of darkness at the end */ dark: number }
 export interface Ticket { t: number; sector: string; who: string; text: string; cause: TicketCause }
 export interface OpenCall { uid: number; def: string; sector: string; t: number; expires: number }
 export interface PromiseDue { def: string; sector: string; due: number; win: number; lose: number }
@@ -41,6 +67,7 @@ export interface DayStat { burstMin: number; redMin: number; worst: number }
 
 export interface Report {
   mode: Mode; cycle: number;
+  subs: number; joined: number; coverage: number; builds: number; running: number; loans: number; owed: number; installs: number; build: number; cuts: number; bankrupt: boolean;
   income: number; fixed: { name: string; amount: number }[];
   commit: number; p95: number; over: number; commitCost: number; overCost: number;
   profit: number; calls: number; equipment: number;
@@ -59,6 +86,13 @@ export interface Game {
   phase: 'run' | 'report';
   cycle: number;
   cash: number; cycleCash: number;
+  /** set when the game is lost */
+  over: '' | 'bankrupt';
+  zones: Zone[]; nodes: NetNode[]; links: Link[];
+  projects: Project[]; repair: Repair | null; loans: Loan[]; uid: number;
+  /** this cycle so far */
+  fees: number; running: number; installFees: number; joined: number; spentBuild: number; cuts: number; builds: number; installsToday: number;
+  portUp: boolean; coreUp: boolean;
   sectors: Sector[];
   spare: { at: string; to: string | null; until: number };
   backhaulUpgraded: boolean;
@@ -93,4 +127,6 @@ export type Command =
   | { k: 'commit'; v: number }
   | { k: 'call'; uid: number; choice: number }
   | { k: 'auto'; on: boolean }
+  | { k: 'survey'; zone: string }
+  | { k: 'build'; ring: boolean; zone: string; tech: Tech; from: string; path: string[]; loan: boolean }
   | { k: 'next' };

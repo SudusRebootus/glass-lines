@@ -17,9 +17,8 @@ export function autopilot(g: Game): Command[] {
   const used = burstUsed(g.samples, g.commit);
   const hold = used >= (freeSamples() * (day + 1)) / 7 - 1;
   if (hold !== g.hold) out.push({ k: 'hold', on: hold });
-  const shared = Math.max(g.flow.backhaul.u, g.flow.uplink.u);
   g.sectors.forEach((s, i) => {
-    const u = Math.max(shared, g.flow.sectors[i].u);
+    const u = Math.max(g.flow.uplink.u, g.flow.sectors[i].u, ...(g.flow.via[i] ?? []).map((k) => g.flow.links[k].u));
     if (u > 0.88) s.autoStage = Math.min(3, s.autoStage + 1);
     else if (u < 0.66) s.autoStage = Math.max(0, s.autoStage - 1);
     const st = STAGES[s.autoStage];

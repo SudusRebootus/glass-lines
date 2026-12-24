@@ -46,4 +46,16 @@ export class RoomAudio {
     for (let r = 0; r < 2; r++) for (let i = 0; i < 12; i++) this.tone(i % 2 ? 1180 : 940, r * 1.0 + i * 0.04, 0.04, 0.05, 'triangle');
   }
   good() { if (!this.enabled) return; this.tone(620, 0, 0.09, 0.07); this.tone(930, 0.1, 0.14, 0.07); }
+  /** a new site says hello the way sites used to */
+  handshake() {
+    if (!this.enabled) return;
+    [[697, 1209], [770, 1336], [852, 1477]].forEach(([a, b], i) => { this.tone(a, i * 0.11, 0.08, 0.035); this.tone(b, i * 0.11, 0.08, 0.035); });
+    this.tone(2100, 0.42, 0.5, 0.03);
+    for (let i = 0; i < 9; i++) this.tone(i % 2 ? 1200 : 2400, 0.95 + i * 0.05, 0.05, 0.028, 'triangle');
+    const ctx = this.ctx!, n = Math.round(ctx.sampleRate * 0.55), buf = ctx.createBuffer(1, n, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.sin((Math.PI * i) / n);
+    const src = ctx.createBufferSource(), band = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = buf; band.type = 'bandpass'; band.frequency.value = 1700; band.Q.value = 1.4; g.gain.value = 0.07;
+    src.connect(band).connect(g).connect(this.master); src.start(ctx.currentTime + 1.42);
+  }
 }

@@ -16,6 +16,10 @@ export const DALE = {
   hot: '{link} is the full one. Traffic does not ease off until about {time}, so this will not fix itself.',
   hotLate: '{link} is the full one. It should ease off soon by itself, if nothing else is queued up behind it.',
   quiet: ['Quiet. I do not trust it.', 'Nothing on the board. Good time for a sandwich.', 'Overnight is free capacity nobody thanks you for.', 'All green. Somewhere a squirrel is making plans.'],
+  portSoon: 'Everyone in the county leaves through the same uplink, and it fills around {time}. More customers do not make it wider.',
+  cut: '{line} is down. Cause: {by}. The truck is moving.',
+  broke: 'I did the sums for Sunday and then I did them again. We do not have the money we are about to owe.',
+  buildSoon: '{zone} goes live today. The crew says it is finished except for the part that makes it work.',
   autoOn: 'I have the board. I shape early and I shape hard. People will notice, but nothing will catch fire.',
   autoOff: 'Your board again. Try not to make me stand up.',
 };
