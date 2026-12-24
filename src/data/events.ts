@@ -19,11 +19,18 @@ export interface EventDef {
   backhaul?: number;
   /** fraction of the event spent building up, and again fading out */
   ramp: number;
+  /** only on the first evening of a guided game */
+  lesson?: boolean;
   short: string;
   notice: string;
 }
 
 export const EVENTS: EventDef[] = [
+  {
+    id: 'demo', name: 'Free game weekend, early', short: 'DEMO', firstDay: 0, startH: 18.75, hours: 2.9, ramp: 0.15, lesson: true,
+    add: { downloads: 0.68, streaming: 0.32 }, sectors: { north: 0, east: 0, south: 1, west: 0 },
+    notice: 'Half of Downtown is downloading a free game tonight.',
+  },
   {
     id: 'patch', name: 'Game update', short: 'PATCH', firstDay: 1, startH: 17.5, hours: 5, ramp: 0.12,
     add: { downloads: 1.45 }, sectors: { north: 0.45, east: 1.55, south: 0.7, college: 1.6, lake: 0.4, hospital: 0.5 },

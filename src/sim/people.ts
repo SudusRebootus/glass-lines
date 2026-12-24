@@ -5,6 +5,7 @@ import { TICKETS } from '../data/dialogue';
 import { MIX, ZONES } from '../data/county';
 import * as P from '../data/people';
 import { TECH, type Tech } from '../data/tech';
+import { opened } from '../data/tour';
 import { next, pick, range, type RngState } from './rng';
 import type { Customer, Game, Sector } from './types';
 
@@ -50,6 +51,7 @@ export function sumUp(g: Game) {
   for (const c of g.people) {
     const z = g.zones[c.z], s = by.get(z.seg); z.subs++;
     if (!s) continue;
+    if (c.sus) { s.homes++; continue; } // offline and not paying
     const w = weights(g, c, s.tech), [day, eve] = leftOf(c);
     sour += Math.max(-4, grievance(g, c, s.tech));
     s.homes++; s.fees += planOf(g, c.p).price; s.night += w[CLASSES.length] * day;
@@ -263,6 +265,7 @@ export function readMeters(g: Game, say: (level: 'info' | 'warn' | 'good', text:
   const tech = new Map(g.sectors.map((s) => [s.id, s.tech]));
   for (const c of g.people) {
     const t = tech.get(g.zones[c.z].seg); if (!t) continue;
+    if (c.sus) { if (first) { c.d.push(0); if (c.d.length > 7) c.d.shift(); } continue; }
     const x = daily(g, c, t), night = c.nx * NIGHTLY * ONE * leftOf(c)[0], rest = x.gb - night;
     // rough shares of the day: night traffic is nearly all in the first quarter, ordinary traffic builds up
     const gb = (night * [0.86, 0.1, 0, 0.04][q] + rest * [0.09, 0.17, 0.27, 0.47][q]) * range(g.rng, 0.82, 1.18);
@@ -293,12 +296,12 @@ export function feelings(g: Game, say: (level: 'info' | 'warn' | 'good' | 'ticke
   const hour = Math.floor(g.t / 3600) % 24; let moved = false;
   for (const c of [...g.people]) {
     if (c.st >= 3 && g.t >= c.out) { say('warn', `${c.n} has left for ${ZONES[c.z].vastband > 0.3 ? 'Vastband' : 'a satellite dish and hope'}.`); remove(g, c); moved = true; continue; }
-    if (c.i % 24 !== hour) continue;
+    if (c.i % 24 !== hour || c.sus) continue;
     const rule = g.rules.find((r) => matches(g, c, r) && useful(g, c, r.act));
     if (rule) { const what = act(g, c, rule.act, true); c.ruled = g.cycle; if (what) { say('info', `Rule: ${what}`); moved = true; } if (rule.act === 'end') continue; }
     c.m = clamp(c.m + (moodTarget(g, c) - c.m) * P.MOOD_PULL);
     if (c.m < c.pa) {
-      if (next(g.rng) > 0.6) continue;
+      if (next(g.rng) > 0.6 || (c.st >= 2 && !opened(g, 'people'))) continue; // nobody walks out before you can see who they are
       c.st++;
       const why = c.lim || c.capped ? 'limit' : planOf(g, c.p).price > TECH[techOf(g, c)].price * 1.15 ? 'price' : 'service';
       if (c.st === 1) { remember(g, c, `Complained about ${why === 'service' ? 'the service' : why === 'price' ? 'the price' : 'being slowed'}`); }

@@ -4,10 +4,10 @@ A browser game about running a small internet provider in Millbrook County, the 
 [Sixty Hertz](https://turds.biz/60hertz). Keep enough bandwidth in the right place at the right
 time, without buying so much that you go broke.
 
-**Status: phase 3 of 6.** The control room (95th-percentile billing, traffic shaping, a phone that
-rings, and Dale), the coverage map (24 zones, five ways to reach them, crews, rings, line cuts,
-loans), and customers: named people with moods, plans you design, a usage monitor, limits, standing
-rules, reviews and churn.
+**Status: phase 4 of 6.** The control room (95th-percentile billing, traffic shaping, a phone that
+rings, and Dale), the coverage map, customers with plans and moods, and the abuse desk: notices,
+address logs, evidence, decisions and legal exposure. A new game starts with one simple screen and
+opens the rest a piece at a time (`src/data/tour.ts`).
 
 ## Run it
 
@@ -31,6 +31,7 @@ npm run build:single # one self-contained HTML file in dist-single/
     which way traffic goes when a line is cut
   - `people.ts` is individual customers: usage, plans, limits, rules, moods. Traffic is still added up
     per segment; people are looked at a few times a game day
+  - `cases.ts` is the abuse desk: what really happened, what the evidence says, and what follows
   - `bots.ts` holds the scripted players used by the tests and `npm run balance`
 - `src/ui/`: the control room, DOM plus Canvas 2D, no framework
 
