@@ -2,6 +2,7 @@
 import { COMMIT_PRICE, CLASSES, PER_HOME } from '../data/balance';
 import { MIX, ZONES } from '../data/county';
 import * as T from '../data/tech';
+import { likelyPlan, menuPull, speedUse } from './people';
 import { edgeKey, pathEdges, reached, route, signal, VERTS, zoneIndex, type Edge } from './county';
 import type { Game, Link, NetNode } from './types';
 
@@ -57,6 +58,7 @@ export function buildProblem(g: Game, zone: string, tech: T.Tech, ring = false):
     const now = g.sectors.find((s) => s.id === z.seg);
     if (now && T.TECH[tech].appeal <= T.TECH[now.tech].appeal && !(tech === now.tech && now.node === 'tower')) return 'No better than what is here now';
   }
+  if (!ring && !menuPull(g, tech, 2)) return 'None of your plans is sold on this kind of line';
   if (!starts(g, zone, tech, ring).length) return tech === 'radio' ? 'No site of yours within dish range. Build one closer first' : 'Nothing to connect it to';
   return '';
 }
@@ -98,7 +100,9 @@ export function buildCost(g: Game, zone: string, tech: T.Tech, path: readonly st
   let km = 0, eff = 0, x = 0;
   for (const e of usesRoute(tech) ? pathEdges(path) : []) { km += e.km; const mine = own.has(e.key); eff += e.km * (mine ? T.SHARED_EDGE : 1); if (!mine) x += e.crossings; }
   const cost = (ring ? 2500 : t.site + t.perHome * z.homes) + t.perKm * eff + x * T.CROSSING.cost;
-  const days = (ring ? 1 : t.days) + (t.kmPerDay ? eff / t.kmPerDay : 0) + x * T.CROSSING.days;
+  // the pole owners answer faster when the county likes you
+  const slow = tech === 'poles' && g.sectors.reduce((a, s) => a + s.goodwill * s.homes, 0) / Math.max(1, g.people.length) + g.word < 45 ? 1.5 : 0;
+  const days = slow + (ring ? 1 : t.days) + (t.kmPerDay ? eff / t.kmPerDay : 0) + x * T.CROSSING.days;
   return { cost: Math.round(cost / 50) * 50, days: Math.round(days * 2) / 2, km, crossings: x };
 }
 
@@ -107,16 +111,17 @@ export function wouldServe(g: Game, zone: string, tech: T.Tech): string[] {
   return tech === 'radio' ? reached(zone).filter((z) => z === zone || !g.zones[zoneIndex(z)].seg) : [zone];
 }
 /** homes likely to sign up in the end, on this technology and with this goodwill */
-export function interest(g: Game, zone: string, tech: T.Tech, goodwill: number, sig: number, better = false): number {
+export function interest(g: Pick<Game, 'zones' | 'plans'>, zone: string, tech: T.Tech, goodwill: number, sig: number, better = false): number {
   const i = zoneIndex(zone), d = ZONES[i], z = g.zones[i];
   const appeal = Math.min(1, T.TECH[tech].appeal * (better ? 1.2 : 1));
-  return z.homes * T.TAKE_BASE * appeal * (1 - T.TAKE_VASTBAND * d.vastband) * T.TAKE_INCOME[tech][d.income - 1] * (0.6 + 0.4 * sig) * (0.5 + goodwill / 140);
+  return z.homes * T.TAKE_BASE * appeal * (1 - T.TAKE_VASTBAND * d.vastband) * T.TAKE_INCOME[tech][d.income - 1] * (0.6 + 0.4 * sig) * (0.5 + goodwill / 140) * menuPull(g, tech, d.income);
 }
 /** what one more customer leaves after running costs and the uplink they fill */
-export const margin = (zone: string, tech: T.Tech) => {
+export const margin = (g: Game, zone: string, tech: T.Tech) => {
   const t = T.TECH[tech], m = MIX[ZONES[zoneIndex(zone)].kind];
   const peak = CLASSES.reduce((a, c) => a + PER_HOME[c] * m[c], 0) / PEAK_HOME;
-  return t.price - t.perSub - PEAK_HOME * peak * t.use * COMMIT_PRICE;
+  const p = likelyPlan(g, tech, ZONES[zoneIndex(zone)].income);
+  return p ? p.price - t.perSub - PEAK_HOME * peak * speedUse(p, tech) * COMMIT_PRICE : 0;
 };
 
 export interface Outlook { serves: string[]; lo: number; hi: number; profitLo: number; profitHi: number; paybackLo: number; paybackHi: number; anchor: number }
@@ -127,9 +132,9 @@ export function outlook(g: Game, zone: string, tech: T.Tech, cost: number, goodw
     const zi = zoneIndex(id), z = g.zones[zi], known = z.survey > 0 && z.survey <= g.t;
     const mid = interest(g, id, tech, goodwill, tech === 'radio' ? signal(zone, id) : 1) * (known ? z.luck : 1), spread = known ? T.SURVEYED : T.UNSURVEYED;
     const has = z.seg ? z.subs : 0, old = g.sectors.find((s) => s.id === z.seg);
-    const a = Math.max(0, mid * (1 - spread) - has), b = Math.max(0, mid * (1 + spread) - has), m = margin(id, tech);
+    const a = Math.max(0, mid * (1 - spread) - has), b = Math.max(0, mid * (1 + spread) - has), m = margin(g, id, tech);
     lo += a; hi += b; pLo += a * m; pHi += b * m;
-    if (old) { const gain = has * (m - margin(id, old.tech)); pLo += gain; pHi += gain; }
+    if (old) { const gain = has * (m - margin(g, id, old.tech)); pLo += gain; pHi += gain; }
   }
   const an = ZONES[zoneIndex(zone)].anchor;
   const anchor = an && !an.ring && !g.zones[zoneIndex(zone)].contract && T.TECH[tech].appeal >= 0.9 ? an.fee - an.mbps * 0.3 * COMMIT_PRICE : 0;
@@ -140,7 +145,7 @@ export function outlook(g: Game, zone: string, tech: T.Tech, cost: number, goodw
 export const owed = (g: Game) => g.loans.reduce((a, l) => a + l.principal, 0);
 export const loanPayment = (principal: number) => Math.round(principal / T.LOAN.cycles + principal * T.LOAN.rate);
 /** what these signups would add at the evening peak, and where the uplink would stand */
-export const peakPerSub = (zone: string, tech: T.Tech) => { const m = MIX[ZONES[zoneIndex(zone)].kind]; return CLASSES.reduce((a, c) => a + PER_HOME[c] * m[c], 0) * T.TECH[tech].use * 0.96; };
+export const peakPerSub = (g: Game, zone: string, tech: T.Tech) => { const m = MIX[ZONES[zoneIndex(zone)].kind], p = likelyPlan(g, tech, ZONES[zoneIndex(zone)].income); return !p ? 0 : CLASSES.reduce((a, c) => a + PER_HOME[c] * m[c], 0) * speedUse(p, tech) * 0.96; };
 export const coverage = (g: Game) => { let a = 0, b = 0; for (const z of g.zones) { b += z.homes; if (z.seg) a += z.homes; } return a / b; };
 /** can we still borrow this much? */
 export const canBorrow = (g: Game, principal: number) => owed(g) + principal <= T.LOAN.max;

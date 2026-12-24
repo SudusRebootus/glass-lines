@@ -15,8 +15,8 @@ export interface TechDef {
   price: number;
   /** running costs per cycle: the site, and each customer */
   rent: number; perSub: number;
-  /** traffic against an average home: slow lines simply carry less */
-  use: number;
+  /** the usual speed people expect here, in Mbps */
+  speed: number;
   /** line cuts per kilometre per cycle */
   cuts: number;
   cutBy: string[];
@@ -24,26 +24,26 @@ export interface TechDef {
 
 export const TECH: Record<Tech, TechDef> = {
   radio: {
-    id: 'radio', name: 'Wireless tower', good: 'Cheap, fast to build, reaches neighboring zones', bad: 'Limited capacity, blocked by hills and trees, weaker in rain',
-    site: 24000, perKm: 0, perHome: 0, days: 2.5, kmPerDay: 0, cap: 330, capUp: 560, upCost: 9000, upName: 'New radio', trunk: 700, appeal: 0.55, price: 60, rent: 420, perSub: 2, use: 1, cuts: 0, cutBy: [],
+    id: 'radio', speed: 100, name: 'Wireless tower', good: 'Cheap, fast to build, reaches neighboring zones', bad: 'Limited capacity, blocked by hills and trees, weaker in rain',
+    site: 24000, perKm: 0, perHome: 0, days: 2.5, kmPerDay: 0, cap: 330, capUp: 560, upCost: 9000, upName: 'New radio', trunk: 700, appeal: 0.55, price: 60, rent: 420, perSub: 2, cuts: 0, cutBy: [],
   },
   dsl: {
-    id: 'dsl', name: 'Leased copper', good: 'Ready tomorrow, nothing to dig', bad: 'Slow, and Vastband owns the line',
-    site: 3500, perKm: 0, perHome: 0, days: 1, kmPerDay: 0, cap: 110, capUp: 170, upCost: 4000, upName: 'More pairs', trunk: 1000, appeal: 0.34, price: 45, rent: 150, perSub: 17, use: 0.55, cuts: 0, cutBy: [],
+    id: 'dsl', speed: 20, name: 'Leased copper', good: 'Ready tomorrow, nothing to dig', bad: 'Slow, and Vastband owns the line',
+    site: 3500, perKm: 0, perHome: 0, days: 1, kmPerDay: 0, cap: 110, capUp: 170, upCost: 4000, upName: 'More pairs', trunk: 1000, appeal: 0.34, price: 45, rent: 150, perSub: 17, cuts: 0, cutBy: [],
   },
   cable: {
-    id: 'cable', name: 'Cable', good: 'Good speed at a moderate price', bad: 'The whole neighborhood shares it at 20:00',
-    site: 7000, perKm: 1500, perHome: 42, days: 2, kmPerDay: 5, cap: 340, capUp: 700, upCost: 8000, upName: 'Split the node', trunk: 1500, appeal: 0.78, price: 65, rent: 260, perSub: 3, use: 1.05, cuts: 0.026,
+    id: 'cable', speed: 100, name: 'Cable', good: 'Good speed at a moderate price', bad: 'The whole neighborhood shares it at 20:00',
+    site: 7000, perKm: 1500, perHome: 42, days: 2, kmPerDay: 5, cap: 340, capUp: 700, upCost: 8000, upName: 'Split the node', trunk: 1500, appeal: 0.78, price: 60, rent: 260, perSub: 3, cuts: 0.026,
     cutBy: ['a truck that was taller than its driver believed', 'a falling branch'],
   },
   poles: {
-    id: 'poles', name: 'Fiber on poles', good: 'Excellent speed', bad: 'Pole permits, storms, squirrels',
-    site: 9000, perKm: 2100, perHome: 68, days: 3.5, kmPerDay: 4, cap: 1200, capUp: 2500, upCost: 9000, upName: 'Faster optics', trunk: 4000, appeal: 0.96, price: 80, rent: 380, perSub: 3, use: 1.12, cuts: 0.035,
+    id: 'poles', speed: 500, name: 'Fiber on poles', good: 'Excellent speed', bad: 'Pole permits, storms, squirrels',
+    site: 9000, perKm: 2100, perHome: 68, days: 3.5, kmPerDay: 4, cap: 1200, capUp: 2500, upCost: 9000, upName: 'Faster optics', trunk: 4000, appeal: 0.96, price: 80, rent: 380, perSub: 3, cuts: 0.035,
     cutBy: ['a squirrel, who has been identified', 'a tree that had been leaning since spring', 'a pickup truck and a utility pole, in that order'],
   },
   buried: {
-    id: 'buried', name: 'Buried fiber', good: 'Best speed and reliability', bad: 'Expensive, slow to build, backhoes',
-    site: 12000, perKm: 4600, perHome: 105, days: 4, kmPerDay: 2, cap: 2500, capUp: 5000, upCost: 12000, upName: 'Faster optics', trunk: 10000, appeal: 1.0, price: 80, rent: 240, perSub: 2, use: 1.12, cuts: 0.009,
+    id: 'buried', speed: 500, name: 'Buried fiber', good: 'Best speed and reliability', bad: 'Expensive, slow to build, backhoes',
+    site: 12000, perKm: 4600, perHome: 105, days: 4, kmPerDay: 2, cap: 2500, capUp: 5000, upCost: 12000, upName: 'Faster optics', trunk: 10000, appeal: 1.0, price: 80, rent: 240, perSub: 2, cuts: 0.009,
     cutBy: ['a backhoe, eight feet from the sign that said not to'],
   },
 };
@@ -79,4 +79,3 @@ export const PORT_JOB = { cost: 14000, seconds: 12 * 3600, cap: 4000 };
 export const CORE_JOB = { cost: 22000, seconds: 12 * 3600, cap: 10000 };
 /** upgrades on anything built after the first tower */
 export const NODE_JOB_S = 9 * 3600;
-export const LEAVE_PER_HOUR = 0.006;        // share of the customers above the natural level who leave each hour

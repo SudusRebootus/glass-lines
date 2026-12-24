@@ -12,6 +12,8 @@ import type { Command, Game, LinkId, Mode, Report } from '../sim/types';
 import { RoomAudio } from './audio';
 import { drawDay, drawLatency, drawMeter, readPalette, STACK, statusTone, utilColor } from './charts';
 import { cls, h, hm, installTooltips, money, num, seg, text, type Seg } from './dom';
+import { leaving, waiting } from '../sim/people';
+import { CustomersView, gbText, PersonPanel, type Host } from './customers';
 import { buildWhen, CountyMap, type Drawing, type Overlay } from './map';
 import { linkOrder, NetworkView } from './network';
 import { PacketStrip } from './packets';
@@ -26,16 +28,16 @@ let started = false;
 let speed = 0, lastSpeed = 1, acc = 0, lastFrame = 0, lastPanel = 0;
 let selected: { kind: 'link'; id: LinkId } | { kind: 'call'; uid: number } | { kind: 'zone'; id: string } = { kind: 'link', id: 'east' };
 let plan: { zone: string; tech: Tech; ring: boolean; from?: string; via?: string } | null = null;
-let logSeen = 0, alarmSeen = 0, alarmUntil = 0, alarmText = '', savedHour = -1, unread = 0;
+let logSeen = 0, alarmSeen = 0, alarmUntil = 0, alarmText = '', savedHour = -1, savedAt = 0, unread = 0;
 const options = Save.loadOptions();
 const audio = new RoomAudio();
 const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 let P = readPalette();
 const app = document.getElementById('app')!;
 
-function send(c: Command) {
-  if (!started) return;
-  if (apply(game, c)) { audio.click(); refresh(); }
+function send(c: Command): boolean {
+  if (!started || !apply(game, c)) return false;
+  audio.click(); refresh(); return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -97,10 +99,10 @@ const dayPanel = h('section', { class: 'panel day-panel', 'data-view': 'watch' }
 
 const net = new NetworkView((id) => select({ kind: 'link', id }));
 const logEl = h('div', { class: 'log', hidden: true, tabindex: 0, 'aria-label': 'Alarm log' });
-type Tab = 'map' | 'net' | 'log';
+type Tab = 'map' | 'people' | 'net' | 'log';
 let tab: Tab = 'map', overlay_: Overlay = 'coverage', big = false;
-const tabBtn = (t: Tab, label: string) => h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false', onclick: () => setTab(t) }, label);
-const mapTab = tabBtn('map', 'Coverage map'), netTab = tabBtn('net', 'Network diagram'), logTab = tabBtn('log', 'Alarm log');
+const tabBtn = (t: Tab, ...label: (Node | string)[]) => h('button', { class: 'tab', role: 'tab', 'aria-selected': 'false', onclick: () => setTab(t) }, ...label);
+const mapTab = tabBtn('map', h('span', { class: 'long' }, 'Coverage '), 'map'), peopleTab = tabBtn('people', 'Customers'), netTab = tabBtn('net', 'Network', h('span', { class: 'long' }, ' diagram')), logTab = tabBtn('log', 'Alarm log');
 const OVERLAYS: [Overlay, string, string][] = [
   ['coverage', 'Coverage', 'Tinted areas are served. The figure is customers of homes.'], ['congestion', 'Congestion', 'How full each area\'s own segment is right now.'],
   ['signal', 'Signal', 'How well the towers reach each area. Cables always do.'], ['demand', 'Demand', 'How many homes would want good service from you.'],
@@ -109,15 +111,21 @@ const OVERLAYS: [Overlay, string, string][] = [
 const overlaySeg = seg<Overlay>('Map overlay', OVERLAYS, (v) => setOverlay(v));
 const mapNote = h('span', { class: 'map-note' });
 const county = new CountyMap((id) => pickZone(id), (v) => dragRoute(v));
+let who: number | null = null;
+const host: Host = { game: () => game, send: (c) => send(c), open: (id) => openPerson(id), palette: () => P, current: () => who, roomy: (on) => { if (on !== roomy && innerWidth > 980) { if (on) wasRoomy = big; roomy = on; setBig(on || wasRoomy); } } };
+let roomy = false, wasRoomy = false;
+const people = new CustomersView(host), person = new PersonPanel(host, () => closePerson());
 const mapWrap = h('div', { class: 'map-wrap' }, h('div', { class: 'map-bar' }, overlaySeg.el, mapNote), county.el);
 const mapAside = h('span', { class: 'aside', 'data-tip': TIPS.coverage });
 const bigBtn = h('button', { class: 'btn big-btn', 'aria-pressed': 'false', 'data-tip': 'Fill the left column (E)', onclick: () => setBig(!big) }, 'Expand');
-const netPanel = h('section', { class: 'panel net-panel', 'data-view': 'network' }, h('div', { class: 'panel-title tabs', role: 'tablist' }, mapTab, netTab, logTab, mapAside, bigBtn), mapWrap, net.el, logEl);
+const netPanel = h('section', { class: 'panel net-panel', 'data-view': 'network' }, h('div', { class: 'panel-title tabs', role: 'tablist' }, mapTab, peopleTab, netTab, logTab, mapAside, bigBtn), mapWrap, people.el, net.el, logEl);
 function setOverlay(v: Overlay) { overlay_ = v; overlaySeg.set(v); text(mapNote, OVERLAYS.find((o) => o[0] === v)![2]); }
 function setTab(t: Tab) {
-  tab = t; mapWrap.hidden = t !== 'map'; net.el.hidden = t !== 'net'; logEl.hidden = t !== 'log';
+  tab = t; mapWrap.hidden = t !== 'map'; people.el.hidden = t !== 'people';
+  peopleTab.setAttribute('aria-selected', String(t === 'people')); net.el.hidden = t !== 'net'; logEl.hidden = t !== 'log';
   mapTab.setAttribute('aria-selected', String(t === 'map')); netTab.setAttribute('aria-selected', String(t === 'net')); logTab.setAttribute('aria-selected', String(t === 'log'));
   if (t === 'log') { unread = 0; text(logTab, 'Alarm log'); }
+  host.roomy(t === 'people' && people.sub !== 'usage');
 }
 function setBig(on: boolean) { big = on; app.classList.toggle('big', on); text(bigBtn, on ? 'Shrink' : 'Expand'); bigBtn.setAttribute('aria-pressed', String(on)); }
 
@@ -167,7 +175,7 @@ const queuePanel = h('section', { class: 'panel queue-panel', 'data-view': 'act'
 const detailEl = h('section', { class: 'panel detail', 'data-view': 'act network' });
 
 const planEl = h('section', { class: 'panel plan', 'data-view': 'network', hidden: true });
-const consoleEl = h('main', { class: 'console' }, h('div', { class: 'col' }, latPanel, dayPanel, netPanel), h('div', { class: 'col' }, dalePanel, sysPanel, burstPanel, boardPanel, queuePanel, detailEl, planEl));
+const consoleEl = h('main', { class: 'console' }, h('div', { class: 'col' }, latPanel, dayPanel, netPanel), h('div', { class: 'col' }, dalePanel, sysPanel, burstPanel, boardPanel, queuePanel, detailEl, planEl, person.el));
 const views = ['watch', 'act', 'network'] as const;
 const viewBtns = views.map((v) => h('button', { 'aria-pressed': 'false', onclick: () => setView(v) }, { watch: 'Watch', act: 'Control', network: 'Map' }[v]));
 const viewBar = h('nav', { class: 'view-bar', 'aria-label': 'Screen' }, ...viewBtns);
@@ -182,13 +190,21 @@ function select(s: typeof selected) { selected = s; detailKey = ''; refresh(); }
 // planning a build: the map takes the left side, this panel the right, and the town carries on
 // ---------------------------------------------------------------------------
 let planKey = '', wasBig = false;
+function openPerson(id: number) {
+  if (plan) closePlan();
+  who = id; person.reset(); person.el.hidden = false; app.classList.add('planning'); refresh();
+  if (innerWidth <= 980) person.el.scrollIntoView({ block: 'start' });
+}
+function closePerson() { if (who === null) return; who = null; person.el.hidden = true; app.classList.remove('planning'); refresh(); }
 function pickZone(id: string) {
+  if (who !== null) closePerson();
   if (plan) { plan = { zone: id, tech: bestTech(id, plan.tech), ring: false }; planKey = ''; }
   select({ kind: 'zone', id });
 }
 const bestTech = (zone: string, now: Tech): Tech => (buildProblem(game, zone, now) ? TECHS.find((t) => !buildProblem(game, zone, t)) ?? now : now);
 function openPlan(zone: string) {
   if (game.mode === 'patch') return;
+  closePerson();
   if (!plan) wasBig = big;
   plan = { zone, tech: bestTech(zone, 'poles'), ring: false }; planKey = '';
   selected = { kind: 'zone', id: zone };
@@ -243,7 +259,7 @@ function buildPlan() {
     const q = buildCost(g, p.zone, p.tech, r.path, p.ring), o = buildOutlook(g, p.zone, p.tech, q.cost, rep);
     const down = Math.ceil(q.cost * LOAN.down), principal = q.cost - down, pay = loanPayment(principal);
     const from = g.nodes.find((n) => n.id === r.from)!, evening = Math.floor(g.t / B.DAY_S) * B.DAY_S + 20 * 3600;
-    const peak = forecastTotal(g, evening) + ((o.lo + o.hi) / 2) * peakPerSub(p.zone, p.tech), room = peak / portCap(g);
+    const peak = forecastTotal(g, evening) + ((o.lo + o.hi) / 2) * peakPerSub(g, p.zone, p.tech), room = peak / portCap(g);
     const line = (l: string | HTMLElement, v: string, c = '') => h('div', { class: 'quote-line' }, typeof l === 'string' ? h('span', {}, l) : l, h('b', { class: c }, v));
     const list = starts(g, p.zone, p.tech, p.ring);
     body.push(h('p', { class: 'foot-note' }, p.ring ? TIPS.ring : `${t.good}. ${t.bad}.`),
@@ -371,8 +387,8 @@ function buildDetail() {
 
 let queueKey = '';
 function updateQueue() {
-  const g = game;
-  const key = JSON.stringify([g.calls.map((c) => c.uid), g.promises.length, selected, g.projects.map((p) => p.uid), g.links.map((l) => l.cut), g.repair?.link]);
+  const g = game, use = waiting(g).slice(0, 3), bye = leaving(g);
+  const key = JSON.stringify([g.calls.map((c) => c.uid), g.promises.length, selected, g.projects.map((p) => p.uid), g.links.map((l) => l.cut), g.repair?.link, who, use.map((c) => c.i), bye.slice(0, 2).map((c) => c.i), bye.length, g.tickets.length]);
   if (key !== queueKey) {
     queueKey = key;
     const items: HTMLElement[] = g.calls.map((c) => {
@@ -381,16 +397,22 @@ function updateQueue() {
     });
     for (const l of g.links) if (l.cut) items.push(h('button', { class: `q-item${selected.kind === 'link' && selected.id === l.id ? ' on' : ''}`, onclick: () => select({ kind: 'link', id: l.id }) }, h('span', { class: 'q-tag crit' }, 'Cut'), h('b', {}, linkName(l.id)), h('span', { class: 'q-about' }, g.repair?.link === l.id ? `truck sent, fixed ${eta(g, g.repair.end - g.t)}` : 'waiting for the truck'), h('span')));
     for (const p of g.promises) items.push(h('div', { class: 'q-item promise' }, h('span', { class: 'q-tag' }, 'Promise'), h('b', {}, callDef(p.def).who), h('span', { class: 'q-about' }, `${linkName(p.sector)} green by ${fmtTime(p.due)}`), h('span', { class: 'q-left' }, `+${p.win}/−${-p.lose}`)));
+    const one = (id: number, tag: string, tone: string, name: string, about: string) => h('button', { class: `q-item${who === id ? ' on' : ''}`, onclick: () => openPerson(id) }, h('span', { class: `q-tag ${tone}` }, tag), h('b', {}, name), h('span', { class: 'q-about' }, about), h('span'));
+    for (const c of bye.slice(0, 2)) items.push(one(c.i, 'Leaving', 'crit', c.n, `${ZONES[c.z].name}, asked to cancel`));
+    const more = (f: 'unhappy' | 'tickets', tag: string, b: string, about: string) => h('button', { class: 'q-item', onclick: () => { setTab('people'); people.pick(f); if (innerWidth <= 980) setView('network'); } }, h('span', { class: 'q-tag' }, tag), h('b', {}, b), h('span', { class: 'q-about' }, about), h('span'));
+    if (bye.length > 2) items.push(more('unhappy', 'Leaving', `${bye.length - 2} more`, 'see who is unhappy'));
+    if (g.tickets.length) { const n: Record<string, number> = {}; for (const t of g.tickets) n[t.sector] = (n[t.sector] ?? 0) + 1; const top = Object.entries(n).sort((a, b) => b[1] - a[1])[0][0]; items.push(more('tickets', 'Tickets', `${g.tickets.length} open`, `most from ${linkName(top)}`)); }
+    for (const c of use) items.push(one(c.i, 'Usage', '', c.n, `${gbText(c.d.reduce((a, b) => a + b, 0) / c.d.length * 30.4)} a month, ${c.ev >= 6 ? 'mostly evenings' : 'mostly overnight'}`));
     for (const p of g.projects) items.push(h('button', { class: `q-item${selected.kind === 'zone' && selected.id === p.zone ? ' on' : ''}`, onclick: () => { setTab('map'); select({ kind: 'zone', id: p.zone }); } }, h('span', { class: 'q-tag' }, 'Crew'), h('b', {}, ZONES[zoneIndex(p.zone)].name), h('span', { class: 'q-about' }, `${p.ring ? 'ring' : TECH[p.tech].name.toLowerCase()}, live ${eta(g, p.end - g.t)}`), h('span')));
-    if (!items.length) items.push(h('div', { class: 'q-none' }, 'Nobody is waiting on the line.'));
+    if (!items.length) items.push(h('div', { class: 'q-none' }, 'Nothing needs an answer right now.'));
     queueEl.replaceChildren(...items);
   }
   for (const el of queueEl.querySelectorAll<HTMLElement>('.q-left[data-uid]')) {
     const c = g.calls.find((x) => x.uid === Number(el.dataset.uid));
     if (c) text(el, `${Math.max(0, Math.ceil((c.expires - g.t) / 60))} min`);
   }
-  text(queueAside, g.calls.length ? `${g.calls.length} waiting` : '');
-  text(viewBtns[1], g.calls.length ? `Control (${g.calls.length})` : 'Control');
+  const open = queueEl.querySelectorAll('button').length; text(queueAside, open > 1 ? `${open} open` : '');
+  text(viewBtns[1], open ? `Control (${open})` : 'Control');
 }
 
 // ---------------------------------------------------------------------------
@@ -454,6 +476,8 @@ function refresh() {
   const alarm = performance.now() < alarmUntil && f.status !== 'normal';
   cls(dalePanel, `coach${alarm ? ' alert' : ''}`); text(daleTag, alarm ? 'Alarm' : 'Dale, NOC'); text(daleText, alarm ? alarmText : g.dale.text);
   updateQueue(); buildDetail(); buildPlan(); updateLog();
+  if (who !== null && !person.update(who)) closePerson();
+  if (tab === 'people') people.update();
   if (dayCanvas.clientWidth) drawDay(dayCanvas, g, P);
   audio.load(linkOf(f, f.bottleneck).u);
 }
@@ -492,7 +516,7 @@ function frame(now: number) {
       if (options.slowOnAlarm && speed > 1) setSpeed(1);
     }
     const hour = Math.floor(game.t / 3600);
-    if (hour !== savedHour) { savedHour = hour; Save.autosave(game); }
+    if (hour !== savedHour && now - savedAt > 10000) { savedHour = hour; savedAt = now; Save.autosave(game); }
     if (game.phase === 'report') { refresh(); showReport(game.report!); }
   }
   const moving = running ? dt : 0;
@@ -521,7 +545,7 @@ const stars = (n: number) => h('span', { class: 'stars', role: 'img', 'aria-labe
 
 function play(g: Game, s = 1) {
   game = g; started = true; acc = 0; logSeen = 0; unread = 0; alarmSeen = g.alarm.serial; alarmUntil = 0; savedHour = Math.floor(g.t / 3600); outlookKey = ''; queueKey = ''; detailKey = '';
-  closePlan(); selected = { kind: 'link', id: sectorIndex(g, 'east') >= 0 ? 'east' : g.flow.bottleneck };
+  closePlan(); closePerson(); people.reset(); selected = { kind: 'link', id: sectorIndex(g, 'east') >= 0 ? 'east' : g.flow.bottleneck };
   logEl.replaceChildren(); updateLog(); alarmUntil = 0; unread = 0; text(logTab, 'Alarm log');
   closeSheet(); refresh(); strip.prime(g.flow, stripCanvas.clientWidth);
   if (g.phase === 'report') showReport(g.report!); else setSpeed(s);
@@ -602,9 +626,9 @@ function showReport(r: Report) {
     h('div', { class: 'report-head' }, h('h2', {}, r.bankrupt ? 'Bankrupt' : r.mode === 'patch' ? 'End of shift' : 'Weekly report'), stars(n)),
     r.bankrupt ? h('p', { class: 'lead crit' }, `Sunday's payments left the account at ${money(game.cash)}. The bank has sent someone to collect the keys, and a van for the router.`) : null,
     h('ul', { class: 'goal-list' }, ...r.goals.map((x) => h('li', { class: x.done ? 'done' : 'miss' }, h('b', {}, x.done ? 'Done' : 'Missed'), x.text))),
-    h('div', { class: 'report-grid' }, ...(r.mode === 'week' ? [st('Subscribers', `${num(r.subs)} (${r.joined < 0 ? '−' : '+'}${Math.abs(r.joined)})`), st('County covered', `${Math.round(r.coverage * 100)}%`), ...(r.owed ? [st('Still owed', money(r.owed))] : []), ...(r.cuts ? [st('Line cuts', String(r.cuts), 'warn')] : [])] : []), st('Reputation', r.goodwill.toFixed(0)), st('Time in the red', hm(r.redMin), r.redMin > 60 ? 'crit' : ''), st('Worst latency', `${r.worst.toFixed(0)} ms`), st('Tickets', String(r.tickets)), st(r.burstLeft >= 0 ? 'Burst left' : 'Burst overspent', hm(r.burstLeft), r.burstLeft < 0 ? 'crit' : '')),
+    h('div', { class: 'report-grid' }, ...(r.mode === 'week' ? [st('Subscribers', `${num(r.subs)} (+${r.joined} −${r.left})`), st('County covered', `${Math.round(r.coverage * 100)}%`), ...(r.owed ? [st('Still owed', money(r.owed))] : []), ...(r.cuts ? [st('Line cuts', String(r.cuts), 'warn')] : [])] : []), st('Reputation', r.goodwill.toFixed(0)), st('Time in the red', hm(r.redMin), r.redMin > 60 ? 'crit' : ''), st('Worst latency', `${r.worst.toFixed(0)} ms`), st('Tickets', String(r.tickets)), st(r.burstLeft >= 0 ? 'Burst left' : 'Burst overspent', hm(r.burstLeft), r.burstLeft < 0 ? 'crit' : '')),
     h('div', { class: 'report-cols' },
-      r.mode === 'week' ? h('table', { class: 'week' }, h('tbody', {}, row('Plan fees and contracts', r.income), r.installs ? row('Installation fees', r.installs) : '', r.running ? row('Sites, lines and repairs', -r.running) : '', r.loans ? row('Loan payments', -r.loans) : '', ...r.fixed.map((x) => row(x.name, -x.amount)), row(`Uplink commit, ${r.commit} Mbps`, -r.commitCost), row('Uplink overage', -r.overCost), row('Calls and credits', -r.calls),
+      r.mode === 'week' ? h('table', { class: 'week' }, h('tbody', {}, row('Plan fees and contracts', r.income), r.overage ? row('Overage charges', r.overage) : '', r.installs ? row('Installation fees', r.installs) : '', r.running ? row('Sites, lines and repairs', -r.running) : '', r.loans ? row('Loan payments', -r.loans) : '', ...r.fixed.map((x) => row(x.name, -x.amount)), row(`Uplink commit, ${r.commit} Mbps`, -r.commitCost), row('Uplink overage', -r.overCost), row('Calls and credits', -r.calls),
         h('tr', { class: 'sum' }, h('td', {}, 'Profit this cycle'), h('td', {}, money(r.profit))), r.equipment ? row('Equipment bought', -r.equipment) : '', r.build ? row('Spent on building', -r.build) : '')) : null,
       h('div', {}, h('h3', {}, 'The billing meter'), meter, h('p', { class: 'foot-note' }, 'Grey: the highest 5%, forgiven. ', r.over > 0 ? `The billed reading is ${Math.round(r.over)} Mbps above the commit: ${money(r.overCost)} extra.` : 'The billed reading is within the commit, so there is nothing extra to pay.'))),
     h('div', {}, h('h3', {}, 'Worth considering'), h('ul', { class: 'goals' }, ...r.tips.map((t) => h('li', {}, t)))),
@@ -622,10 +646,12 @@ function showReport(r: Report) {
 window.addEventListener('keydown', (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (!overlay.hidden) { if (e.key === 'Escape' && started && game.phase === 'run') { closeSheet(); } return; }
+  if (e.key === 'Escape' && who !== null) { closePerson(); return; }
   if (e.key === 'Escape' && plan) { closePlan(); return; }
+  if ((e.target as HTMLElement).tagName === 'INPUT') return;
   const onBtn = (e.target as HTMLElement).tagName === 'BUTTON';
   const id = selected.kind === 'link' ? selected.id : 'east', si = sectorIndex(game, id), LINKS = linkOrder(game);
-  const k = e.key.toLowerCase(), who = e.shiftKey ? 'all' : si >= 0 ? id : 'all';
+  const k = e.key.toLowerCase(), aim = e.shiftKey ? 'all' : si >= 0 ? id : 'all';
   const cur = game.sectors[Math.max(0, si)];
   const cycle = <T,>(xs: readonly T[], v: T) => xs[(xs.indexOf(v) + 1) % xs.length];
   switch (k) {
@@ -633,14 +659,15 @@ window.addEventListener('keydown', (e) => {
     case '0': setSpeed(0); break;
     case '1': case '2': case '3': case '4': setSpeed(SPEEDS[Number(k)]); break;
     case 'arrowleft': case 'arrowright': { e.preventDefault(); const i = LINKS.indexOf(id), d = k === 'arrowright' ? 1 : -1; select({ kind: 'link', id: LINKS[(i + d + LINKS.length) % LINKS.length] }); break; }
-    case 's': send({ k: 'stream', sector: who, v: cycle(['full', 'hd', 'sd'] as const, cur.streaming) }); break;
-    case 'd': send({ k: 'downloads', sector: who, v: cycle(['open', 'slow', 'hold'] as const, cur.downloads) }); break;
+    case 's': send({ k: 'stream', sector: aim, v: cycle(['full', 'hd', 'sd'] as const, cur.streaming) }); break;
+    case 'd': send({ k: 'downloads', sector: aim, v: cycle(['open', 'slow', 'hold'] as const, cur.downloads) }); break;
     case 'c': if (si >= 0) send({ k: 'spare', to: id }); break;
     case 'b': send({ k: 'hold', on: !game.hold }); break;
     case 'l': send({ k: 'lease' }); break;
     case 'a': send({ k: 'auto', on: !game.auto }); break;
-    case 'n': setTab(cycle(['map', 'net', 'log'] as const, tab)); break;
+    case 'n': setTab(cycle(['map', 'people', 'net', 'log'] as const, tab)); break;
     case 'o': setTab('map'); setOverlay(cycle(OVERLAYS.map((o) => o[0]), overlay_)); break;
+    case 'u': setTab(tab === 'people' ? 'map' : 'people'); break;
     case 'e': setBig(!big); break;
     case 'p': if (plan) closePlan(); else openPlan(selected.kind === 'zone' ? selected.id : 'riverside'); break;
     case 'm': toggleSound(); break;

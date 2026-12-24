@@ -1,5 +1,7 @@
 // Browser saves, versioned, with export and import. A save is the whole Game as JSON.
 import { CYCLE_S, SAMPLES_PER_CYCLE } from '../data/balance';
+import { FIRST_PLANS } from '../data/people';
+import { firstPeople } from '../sim/people';
 import { computeFlow, firstNetwork, refresh, SAVE_VERSION } from '../sim/engine';
 import type { Game } from '../sim/types';
 
@@ -20,6 +22,18 @@ const MIGRATIONS: Record<number, (s: any) => any> = {
     };
     if (g.job) g.job.dark = g.job.link === 'backhaul' ? 300 : 600;
     if (g.report) Object.assign(g.report, { subs: 180, joined: 0, coverage: 0, builds: 0, running: 0, loans: 0, owed: 0, installs: 0, build: 0, cuts: 0, bankrupt: false });
+    return g;
+  },
+  // phase 2 counted customers per zone; phase 3 gives each of them a name
+  2: (s) => {
+    const g = { ...s, v: 3, plans: FIRST_PLANS.map((p) => ({ ...p, on: [...p.on] })), rules: [], reviews: [], people: [], word: 0, sour: 0, left: 0, overage: 0, refer: [], busy: {} };
+    for (const x of g.sectors) Object.assign(x, { wp: [], night: 0, fees: 0 });
+    if (g.report) Object.assign(g.report, { left: 0, overage: 0 });
+    const r = { a: (s.seed ^ 0xface) | 0 }, first = g.zones.map((z: any) => z.subs);
+    firstPeople(g, r);
+    // anybody signed up in the last few weeks has no regulars among them
+    for (const c of g.people) if (!['north', 'east', 'south'].includes(g.zones[c.z].seg.split(':')[0])) c.t = Math.max(0, g.t - 86400 * 10);
+    if (g.people.length !== first.reduce((a: number, b: number) => a + b, 0)) throw new Error('That save is damaged.');
     refresh(g); g.flow = computeFlow(g, 0);
     return g;
   },
@@ -41,7 +55,7 @@ export function decode(raw: string): Game {
     s = MIGRATIONS[v](s);
   }
   const ok = Number.isFinite(s.t) && Number.isFinite(s.cash) && Number.isFinite(s.rng?.a) && s.flow && s.today && s.dale && s.spare
-    && Array.isArray(s.sectors) && s.sectors.length > 0 && Array.isArray(s.zones) && Array.isArray(s.nodes) && Array.isArray(s.links) && Array.isArray(s.projects)
+    && Array.isArray(s.sectors) && s.sectors.length > 0 && Array.isArray(s.zones) && Array.isArray(s.nodes) && Array.isArray(s.links) && Array.isArray(s.projects) && Array.isArray(s.people) && Array.isArray(s.plans) && Array.isArray(s.rules)
     && s.sectors.every((x: any) => s.nodes.some((n: any) => n.id === x.node))
     && Array.isArray(s.samples) && s.samples.length <= SAMPLES_PER_CYCLE && Array.isArray(s.log) && Array.isArray(s.events) && Array.isArray(s.calls);
   if (!ok) throw new Error('That save is damaged.');
