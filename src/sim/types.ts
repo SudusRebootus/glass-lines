@@ -1,5 +1,6 @@
 import type { DownloadPolicy, StreamPolicy } from '../data/balance';
 import type { TicketCause } from '../data/dialogue';
+import type { Act, Plan, Rule } from '../data/people';
 import type { Tech } from '../data/tech';
 import type { RngState } from './rng';
 
@@ -14,6 +15,8 @@ export interface Sector {
   tech: Tech; node: string;
   /** cached from its zones: homes, demand weight per class, homes weighted per event */
   homes: number; w: number[]; ev: Record<string, number>;
+  /** the same weights inside the evening, when some people are limited; overnight extra; plan fees */
+  wp: number[]; night: number; fees: number;
   streaming: StreamPolicy;
   downloads: DownloadPolicy;
   /** held downloads, megabits */
@@ -25,6 +28,28 @@ export interface Sector {
   /** Dale's shaping stage while Auto is on */
   autoStage: number;
 }
+/** one paying home. Short names, because a save can hold thousands of them */
+export interface Customer {
+  i: number; n: string;
+  /** zone and household kind, by index */
+  z: number; k: number;
+  /** size of their ordinary traffic; overnight and evening extra in Mbps */
+  s: number; nx: number; ev: number;
+  /** plan, joined, mood, and the mood below which they complain */
+  p: number; t: number; m: number; pa: number;
+  /** GB on each of the last seven days; GB this cycle */
+  d: number[]; c: number;
+  /** 0 fine, 1 complained, 2 reviewed, 3 asked to cancel */
+  st: number;
+  /** 0 none, 1 at peak, 2 all day */
+  lim: number; capped: boolean;
+  /** somebody has decided about their usage; friendly notices sent; when they leave */
+  seen: boolean; asked: number; out: number;
+  /** the cycle in which a cap, a charge or a rule last touched them */
+  hit?: number; fined?: number; ruled?: number;
+  h: [number, string][];
+}
+export interface Review { t: number; who: string; zone: number; stars: number; text: string }
 export interface NetNode { id: string; name: string; at: string; dsl?: boolean }
 /** a line from node a towards node b. Rings carry traffic only when a primary line is down */
 export interface Link { id: string; a: string; b: string; kind: Tech | 'dish'; cap: number; path: string[]; ring: boolean; cut: boolean; by: string }
@@ -67,7 +92,7 @@ export interface DayStat { burstMin: number; redMin: number; worst: number }
 
 export interface Report {
   mode: Mode; cycle: number;
-  subs: number; joined: number; coverage: number; builds: number; running: number; loans: number; owed: number; installs: number; build: number; cuts: number; bankrupt: boolean;
+  subs: number; joined: number; coverage: number; builds: number; running: number; loans: number; owed: number; installs: number; left: number; overage: number; build: number; cuts: number; bankrupt: boolean;
   income: number; fixed: { name: string; amount: number }[];
   commit: number; p95: number; over: number; commitCost: number; overCost: number;
   profit: number; calls: number; equipment: number;
@@ -92,6 +117,13 @@ export interface Game {
   projects: Project[]; repair: Repair | null; loans: Loan[]; uid: number;
   /** this cycle so far */
   fees: number; running: number; installFees: number; joined: number; spentBuild: number; cuts: number; builds: number; installsToday: number;
+  people: Customer[]; plans: Plan[]; rules: Rule[]; reviews: Review[];
+  /** reputation from what people write, on top of how the service feels */
+  word: number;
+  /** reputation lost to prices and limits */
+  sour: number;
+  /** customers lost and overage billed this cycle; neighbors about to join, by zone; forecast fill at 20:00 by segment */
+  left: number; overage: number; refer: number[]; busy: Record<string, number>;
   portUp: boolean; coreUp: boolean;
   sectors: Sector[];
   spare: { at: string; to: string | null; until: number };
@@ -129,4 +161,9 @@ export type Command =
   | { k: 'auto'; on: boolean }
   | { k: 'survey'; zone: string }
   | { k: 'build'; ring: boolean; zone: string; tech: Tech; from: string; path: string[]; loan: boolean }
+  | { k: 'cust'; id: number; a: Act }
+  | { k: 'plan'; v: Plan }
+  | { k: 'drop'; id: number }
+  | { k: 'rule'; v: Rule }
+  | { k: 'unrule'; id: number }
   | { k: 'next' };

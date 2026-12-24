@@ -4,6 +4,7 @@ import {
   type TrafficClass,
 } from '../data/balance';
 import { EVENTS, type EventDef } from '../data/events';
+import { NIGHT_CURVE } from '../data/people';
 import type { EventInst, Game } from './types';
 
 export const eventDef = (id: string): EventDef => EVENTS.find((e) => e.id === id)!;
@@ -35,10 +36,15 @@ export function curveAt(c: TrafficClass, t: number): number {
   return Math.min(1.12, base * m);
 }
 
+const lerp = (xs: readonly number[], h: number) => { const i = Math.floor(h) % 24, f = h - Math.floor(h); return xs[i] * (1 - f) + xs[(i + 1) % 24] * f; };
+/** 1 while evening limits apply (18:00 to 23:00), easing in and out over half an hour */
+const eveningAt = (h: number) => smooth((h - 17.75) * 2) * smooth((23.25 - h) * 2);
 /** Mbps one segment asks for in one class, before any shaping. Weights are cached on the segment */
 export function demand(g: Pick<Game, 'events' | 'sectors'>, s: number, c: number, t: number, real: boolean): number {
   const sec = g.sectors[s], cls = CLASSES[c];
-  let v = sec.w[c] * curveAt(cls, t);
+  const h = (((t % DAY_S) + DAY_S) % DAY_S) / 3600, eve = eveningAt(h);
+  let v = (sec.w[c] * (1 - eve) + sec.wp[c] * eve) * curveAt(cls, t);
+  if (cls === 'downloads') v += sec.night * lerp(NIGHT_CURVE, h);
   if (real) v *= Math.max(0.5, 1 + sec.noise[c]);
   for (const e of g.events) {
     if (t < e.start - 7200 || t > e.end + 7200) continue;

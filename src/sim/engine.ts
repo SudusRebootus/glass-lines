@@ -2,22 +2,24 @@
 // the same game times always give the same game, whatever speed it is played at.
 import * as B from '../data/balance';
 import { CALLS } from '../data/calls';
-import { DALE, INITIALS, LAST_NAMES, TICKETS, type TicketCause } from '../data/dialogue';
-import { MIX, ZONES } from '../data/county';
+import { DALE, TICKETS, type TicketCause } from '../data/dialogue';
+import { ZONES } from '../data/county';
 import { EVENTS } from '../data/events';
+import { FIRST_PLANS, MAX_RULES } from '../data/people';
 import * as T from '../data/tech';
 import { autopilot } from './autopilot';
 import { burstLeftMin, burstUsed, freeSamples, uplinkBill } from './billing';
 import { pathEdges, pathKm, route, signal, zoneIndex } from './county';
 import { buildCost, buildProblem, canBorrow, interest, loanPayment, nodeAt, owed, ringForbidden, starts, usesRoute, validPath, wouldServe } from './expand';
 import { onRing, routes } from './network';
+import * as People from './people';
 import { overflow, pathMs, queueMs, worstOff } from './latency';
 import { buildReport } from './report';
 import { gauss, next, pick, range } from './rng';
 import { demand, eventDef, eventStrength, forecastLink, forecastSector, forecastTotal, weatherFactor } from './traffic';
 import type { Command, EventInst, Flow, Game, Level, LinkFlow, Link, LinkId, Mode, Project, Sector, Status, Zone } from './types';
 
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
 const H = 3600;
 const C_STREAM = B.CLASSES.indexOf('streaming');
 const C_DOWN = B.CLASSES.indexOf('downloads');
@@ -50,6 +52,7 @@ export function newGame(mode: Mode, seed: number): Game {
   const g: Game = {
     v: SAVE_VERSION, mode, seed, rng: { a: seed | 0 }, t: 0, phase: 'run', cycle: 1,
     cash: B.START_CASH, cycleCash: B.START_CASH, over: '',
+    plans: FIRST_PLANS.map((p) => ({ ...p, on: [...p.on] })), rules: [], reviews: [], people: [], word: 0, sour: 0, left: 0, overage: 0, refer: [], busy: {},
     ...firstNetwork(seed),
     fees: 0, running: 0, installFees: 0, joined: 0, spentBuild: 0, cuts: 0, builds: 0, installsToday: 0,
     spare: { at: B.SPARE_START, to: null, until: 0 },
@@ -65,6 +68,7 @@ export function newGame(mode: Mode, seed: number): Game {
     auto: false, dale: { text: '', t: 0, seen: {} }, log: [], logN: 0,
     flow: null as unknown as Flow, report: null,
   };
+  People.firstPeople(g, { a: (seed ^ 0xface) | 0 });
   refresh(g);
   dealEvents(g);
   if (mode === 'patch') {
@@ -86,7 +90,7 @@ export function newGame(mode: Mode, seed: number): Game {
 }
 
 export const newSector = (id: string, name: string, area: string, tech: T.Tech, node: string): Sector => ({
-  id, name, area, tech, node, homes: 0, w: [], ev: {},
+  id, name, area, tech, node, homes: 0, w: [], wp: [], night: 0, fees: 0, ev: {},
   streaming: 'full', downloads: 'open', backlog: 0, noise: B.CLASSES.map(() => 0), goodwill: B.GOODWILL_START, upgraded: false, autoStage: 0,
 });
 /** one tower, three antennas, one dish pointed at the office, and a county full of other people's customers */
@@ -102,24 +106,18 @@ export function firstNetwork(seed: number): Pick<Game, 'zones' | 'nodes' | 'link
   for (const s of B.SECTORS) {
     const z = zones[zoneIndex(s.id)];
     z.subs = s.homes; z.seg = s.id; z.survey = 1; z.signal = Math.max(0.5, signal('tower', s.id));
-    z.luck = 1; z.luck = s.homes / interest(g as unknown as Game, s.id, 'radio', B.GOODWILL_START, z.signal); // the town as it stands is in balance
+    z.luck = 1; z.luck = s.homes / interest({ zones, plans: FIRST_PLANS }, s.id, 'radio', B.GOODWILL_START, z.signal); // the town as it stands is in balance
   }
   return g;
 }
 /** recount every segment after anything about its zones changed */
 export function refresh(g: Game) {
-  for (const s of g.sectors) {
-    s.homes = 0; s.w = B.CLASSES.map(() => 0); s.ev = {};
-    const use = T.TECH[s.tech].use;
-    g.zones.forEach((z, i) => {
-      if (z.seg !== s.id) return;
-      const d = ZONES[i];
-      s.homes += z.subs;
-      B.CLASSES.forEach((c, k) => { s.w[k] += z.subs * B.PER_HOME[c] * MIX[d.kind][c] * use; });
-      if (z.contract) s.w[B.CLASSES.indexOf('work')] += d.anchor!.mbps;
-      for (const e of EVENTS) s.ev[e.id] = (s.ev[e.id] ?? 0) + z.subs * use * (e.sectors?.[d.id] ?? 1);
-    });
-  }
+  People.sumUp(g);
+  g.zones.forEach((z, i) => {
+    const s = g.sectors[sectorIndex(g, z.seg)], d = ZONES[i]; if (!s) return;
+    if (z.contract) { const k = B.CLASSES.indexOf('work'); s.w[k] += d.anchor!.mbps; s.wp[k] += d.anchor!.mbps; }
+    for (const e of EVENTS) s.ev[e.id] = (s.ev[e.id] ?? 0) + z.subs * (e.sectors?.[d.id] ?? 1);
+  });
 }
 const newDay = () => ({ burstMin: 0, redMin: 0, worst: 0 });
 
@@ -343,6 +341,7 @@ function finishBuild(g: Game, p: Project) {
   g.sectors.push(seg);
   for (const id of serves) { const z = g.zones[zoneIndex(id)]; z.seg = seg.id; z.signal = p.tech === 'radio' ? signal(p.zone, id) : 1; }
   if (old) retire(g, old, seg.id);
+  People.rehome(g, zoneIndex(p.zone), p.tech);
   refresh(g);
   log(g, 'good', `${t.name} is live in ${def.name}${serves.length > 1 ? `, and reaches ${serves.length - 1} more ${serves.length === 2 ? 'zone' : 'zones'}` : ''}. ${old ? 'Everyone there has been moved over.' : 'Signups are open.'}`);
 }
@@ -360,13 +359,21 @@ function retire(g: Game, old: string, to: string) {
 /** fees and running costs for one hour, as things stand */
 export function hourlyMoney(g: Game): { fees: number; running: number } {
   let fees = 0, running = 0;
-  for (const s of g.sectors) { const t = T.TECH[s.tech]; fees += s.homes * t.price; if (s.node !== 'tower') running += t.rent + s.homes * t.perSub; }
+  for (const s of g.sectors) { const t = T.TECH[s.tech]; fees += s.fees; if (s.node !== 'tower') running += t.rent + s.homes * t.perSub; }
   g.zones.forEach((z, i) => { if (z.contract) fees += ZONES[i].anchor!.fee; });
   return { fees: fees / 168, running: running / 168 };
+}
+function join(g: Game, zone: number, tech: T.Tech, n: number) {
+  for (let k = 0; k < n; k++) g.people.push(People.makePerson(g, g.rng, zone, tech, g.t));
+  g.zones[zone].subs += n; g.joined += n; g.installFees += n * T.INSTALL_FEE;
 }
 function hourly(g: Game) {
   const m = hourlyMoney(g);
   g.fees += m.fees; g.running += m.running;
+  const tonight = Math.floor(g.t / B.DAY_S) * B.DAY_S + 20 * H;
+  g.busy = Object.fromEntries(g.sectors.map((s, i) => [s.id, Math.round((100 * forecastSector(g, i, tonight)) / Math.max(1, sectorCap(g, i))) / 100]));
+  const say = (l: Level, text: string) => log(g, l, text);
+  const read = g.t % (6 * H) === 0 && People.readMeters(g, say);
   if (g.mode === 'patch' || g.t <= 16 * H) return;
   const hour = Math.floor((g.t % B.DAY_S) / H);
   if (hour === 0) {
@@ -374,20 +381,20 @@ function hourly(g: Game) {
     const d = dayOf(g.t);
     ZONES.forEach((z, i) => { if (z.growing) g.zones[i].homes += Math.floor(((d + 1) * z.growing) / 7) - Math.floor((d * z.growing) / 7); });
   }
-  let moved = false;
+  let moved = People.feelings(g, say) || read;
+  // neighbors who heard good things do not wait for the usual queue
+  for (const i of g.refer) { const z = g.zones[i], s = g.sectors[sectorIndex(g, z.seg)]; if (s && z.subs < z.homes * 0.8) { join(g, i, s.tech, 1); moved = true; } }
+  g.refer = [];
   const soft = hour >= 8 && hour < 20;
   const n = ZONES.length, first = Math.floor(g.t / H) % n;
   for (let k = 0; k < n; k++) {
     const i = (first + k) % n, z = g.zones[i], s = g.sectors[sectorIndex(g, z.seg)];
     if (!s) continue;
-    const want = interest(g, ZONES[i].id, s.tech, s.goodwill, z.signal, false) * z.luck;
+    const want = interest(g, ZONES[i].id, s.tech, Math.max(0, s.goodwill + g.word), z.signal, false) * z.luck;
     if (soft && want > z.subs) {
       const x = (want - z.subs) * T.JOIN_PER_HOUR;
       const add = Math.min(T.INSTALLS_PER_DAY - g.installsToday, Math.floor(x) + (next(g.rng) < x % 1 ? 1 : 0));
-      if (add > 0) { z.subs += add; g.joined += add; g.installsToday += add; g.installFees += add * T.INSTALL_FEE; moved = true; }
-    } else if (z.subs > want * 1.04) {
-      const x = (z.subs - want) * T.LEAVE_PER_HOUR;
-      if (next(g.rng) < x) { z.subs--; g.joined--; moved = true; }
+      if (add > 0) { join(g, i, s.tech, add); g.installsToday += add; moved = true; }
     }
     const a = ZONES[i].anchor;
     if (a) {
@@ -434,6 +441,7 @@ function announce(g: Game) {
 
 function finish(g: Game) {
   const last = burstLeftMin(g.samples, g.commit);
+  if (g.mode === 'week') { People.closeUsage(g); refresh(g); }
   if (g.mode === 'patch') {
     g.sectors.forEach((s) => {
       s.goodwill = clamp(s.goodwill - (s.backlog / 8000) * B.PATCH_LEFTOVER_PER_GB * (homesOf(g) / Math.max(1, s.homes)) / 3);
@@ -454,7 +462,7 @@ function finish(g: Game) {
 // once a minute: people
 // ---------------------------------------------------------------------------
 const clamp = (v: number) => Math.min(100, Math.max(0, v));
-export const reputation = (g: Game) => g.sectors.reduce((a, s) => a + s.goodwill * s.homes, 0) / Math.max(1, homesOf(g));
+export const reputation = (g: Game) => clamp(g.sectors.reduce((a, s) => a + s.goodwill * s.homes, 0) / Math.max(1, homesOf(g)) + g.word - g.sour);
 
 /** what is bothering a sector right now, in goodwill points a minute at full evening activity */
 export function painOf(g: Game, s: number): Record<TicketCause, number> {
@@ -473,18 +481,18 @@ export function painOf(g: Game, s: number): Record<TicketCause, number> {
 export const activity = (g: Game) => Math.min(1, 0.08 + (forecastTotal(g, g.t) * 180) / 520 / Math.max(1, homesOf(g)));
 
 function minute(g: Game) {
-  const act = activity(g);
+  const act = activity(g), grudge = 1 + (70 - reputation(g)) / 400; // a trusted company is forgiven more
   g.sectors.forEach((s, i) => {
     const p = painOf(g, i);
     const total = (p.latency + p.loss + p.sd + p.hold + p.dark) * act;
-    s.goodwill = clamp(s.goodwill - total);
+    s.goodwill = clamp(s.goodwill - total * grudge);
     if (total < 0.004) s.goodwill += B.GOODWILL_RECOVER * Math.max(-1, Math.min(1, (B.GOODWILL_REST - s.goodwill) / 12));
     if (s.homes && total > 0.012 && next(g.rng) < total * B.TICKETS_PER_PAIN * Math.min(1, s.homes / 40)) {
       const cause = (Object.keys(p) as TicketCause[]).reduce((a, k) => (p[k] > p[a] ? k : a));
-      const pool = TICKETS[cause];
-      const recent = g.tickets.filter((x) => x.cause === cause).slice(-(pool.length >> 1)).map((x) => x.text);
-      const text = pick(g.rng, pool.filter((x) => !recent.includes(x)));
-      const who = `${INITIALS[Math.floor(next(g.rng) * INITIALS.length)]}. ${pick(g.rng, LAST_NAMES)}`;
+      const recent = g.tickets.filter((x) => x.cause === cause).slice(-(TICKETS[cause].length >> 1)).map((x) => x.text);
+      const text = People.ticketText(g.rng, cause, recent);
+      const here = g.people.filter((c) => g.zones[c.z].seg === s.id), c = pick(g.rng, here), who = c.n;
+      c.m = clamp(c.m - 3); People.remember(g, c, `Ticket: ${text}`);
       g.tickets.push({ t: g.t, sector: s.id, who, text, cause });
       g.ticketCount++;
       log(g, 'ticket', `${who}, ${linkName(s.id)}: ${text}`);
@@ -608,6 +616,11 @@ function dale(g: Game) {
   if (g.mode === 'week' && g.loans.length && dayOf(g.t) >= 4 && g.cash + projectedProfit(g) < 4000 && say('broke', DALE.broke, 20)) return;
   const done = g.projects.find((p) => p.end - g.t < 8 * H);
   if (done && say(`b${done.uid}`, fill(DALE.buildSoon, { zone: ZONES[zoneIndex(done.zone)].name }), 99)) return;
+  const going = People.leaving(g).length;
+  if (going > 2 && say('going', fill(DALE.leaving, { n: going }), 30)) return;
+  if (g.sour > 7 && say('sour', DALE.sour, 60)) return;
+  const night = People.waiting(g).find((c) => c.nx > 20);
+  if (night && g.mode === 'week' && tod < 8 * H && say('night', fill(DALE.night, { zone: ZONES[night.z].name }), 200)) return;
   // look three hours ahead with the limits that are set now
   for (let a = 1200; a <= 3 * H; a += 600) {
     const t = g.t + a;
@@ -704,6 +717,26 @@ export function apply(g: Game, c: Command): boolean {
       log(g, 'info', `${d.who}: "${o.reply}"`);
       return true;
     }
+    case 'cust': {
+      const p = g.people.find((x) => x.i === c.id); if (!p) return false;
+      const said = People.act(g, p, c.a); if (!said) return false;
+      refresh(g); log(g, 'info', said); return true;
+    }
+    case 'plan': {
+      const was = g.plans.find((p) => p.id === c.v.id);
+      if (g.mode === 'patch' || !People.setPlan(g, c.v)) return false;
+      refresh(g); log(g, 'info', was ? `${c.v.name} changed: $${c.v.price}, ${c.v.speed} Mbps, ${c.v.cap ? `${c.v.cap} GB` : 'no cap'}.` : `New plan: ${c.v.name}, $${c.v.price}.`); return true;
+    }
+    case 'drop':
+      if (g.plans.length < 2 || g.people.some((p) => p.p === c.id) || !g.plans.some((p) => p.id === c.id)) return false;
+      g.plans = g.plans.filter((p) => p.id !== c.id); return true;
+    case 'rule': {
+      const i = g.rules.findIndex((r) => r.id === c.v.id);
+      if (g.mode === 'patch' || (i < 0 && g.rules.length >= MAX_RULES)) return false;
+      if (i >= 0) g.rules[i] = { ...c.v }; else g.rules.push({ ...c.v, id: ++g.uid });
+      log(g, 'info', 'A standing rule is on. It works through the list over the next day.'); return true;
+    }
+    case 'unrule': { const n = g.rules.length; g.rules = g.rules.filter((r) => r.id !== c.id); return g.rules.length < n; }
     case 'auto':
       if (g.auto === c.on) return false;
       g.auto = c.on;
@@ -728,7 +761,8 @@ function nextCycle(g: Game): boolean {
   g.samples = []; g.acc = { sum: 0, n: 0 }; g.days = [newDay()];
   g.today = { day: Math.floor(g.t / B.DAY_S), carried: B.CLASSES.map(() => []), worst: 0 };
   g.cycleCash = g.cash; g.spentCalls = 0; g.spentEquipment = 0; g.ticketCount = 0; g.budgetWarned = 0;
-  g.fees = 0; g.running = 0; g.installFees = 0; g.joined = 0; g.spentBuild = 0; g.cuts = 0; g.builds = 0;
+  g.fees = 0; g.running = 0; g.installFees = 0; g.joined = 0; g.spentBuild = 0; g.cuts = 0; g.builds = 0; g.left = 0; g.overage = 0;
+  People.openUsage(g); refresh(g);
   dealEvents(g);
   log(g, 'info', `Week ${g.cycle}. The billing meter is back to zero.`);
   announce(g);
@@ -744,7 +778,7 @@ export function log(g: Game, level: Level, text: string) {
 export function projectedProfit(g: Game): number {
   const bill = uplinkBill(g.samples, g.commit, B.COMMIT_PRICE, B.OVER_PRICE), m = hourlyMoney(g);
   const left = 168 - Math.floor((g.t - (g.cycle - 1) * B.CYCLE_S) / H);
-  return g.fees + g.installFees - g.running + (m.fees - m.running) * left
+  return g.fees + g.overage + g.installFees - g.running + (m.fees - m.running) * left
     - B.FIXED_COSTS.reduce((a, c) => a + c.amount, 0) - g.loans.reduce((a, l) => a + l.payment, 0) - bill.total - g.spentCalls;
 }
 export { burstUsed, eventStrength };

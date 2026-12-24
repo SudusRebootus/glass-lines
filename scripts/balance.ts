@@ -27,7 +27,7 @@ if (process.argv.includes('--long')) {
     for (let i = 0; i < 8; i++) {
       if (g.over as string) break;
       playOut(g, BOTS[name]); const r = g.report!;
-      out.push(`   ${i + 1}: cash ${pad((g.cash / 1000).toFixed(0), 4)}k  owed ${pad((r.owed / 1000).toFixed(0), 4)}k  profit ${pad(r.profit.toFixed(0), 7)}  over ${pad(r.overCost.toFixed(0), 6)}  subs ${pad(r.subs, 5)}  cover ${pad((r.coverage * 100).toFixed(0), 3)}%  rep ${pad(r.goodwill.toFixed(0), 3)}  red ${pad(r.redMin, 4)}  cuts ${r.cuts}${r.bankrupt ? '  BANKRUPT' : ''}`);
+      out.push(`   ${i + 1}: cash ${pad((g.cash / 1000).toFixed(0), 4)}k  owed ${pad((r.owed / 1000).toFixed(0), 4)}k  profit ${pad(r.profit.toFixed(0), 7)}  over ${pad(r.overCost.toFixed(0), 6)}  subs ${pad(r.subs, 5)} +${r.joined}-${r.left}  cover ${pad((r.coverage * 100).toFixed(0), 3)}%  rep ${pad(r.goodwill.toFixed(0), 3)}  red ${pad(r.redMin, 4)}  cuts ${r.cuts}${r.bankrupt ? '  BANKRUPT' : ''}`);
       if (name !== 'idle') closeWeek(g); apply(g, { k: 'next' });
     }
     console.log(name + '\n' + out.join('\n'));

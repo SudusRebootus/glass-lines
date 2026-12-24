@@ -20,6 +20,9 @@ export const DALE = {
   cut: '{line} is down. Cause: {by}. The truck is moving.',
   broke: 'I did the sums for Sunday and then I did them again. We do not have the money we are about to owe.',
   buildSoon: '{zone} goes live today. The crew says it is finished except for the part that makes it work.',
+  leaving: '{n} people have asked to cancel. It takes them a day to go through with it, which is also how long you have.',
+  sour: 'The network is behaving. The town is cross with the price list and the small print.',
+  night: 'Somebody in {zone} moves an astonishing amount of data at three in the morning. Whether that is a problem depends on what else is happening at three in the morning.',
   autoOn: 'I have the board. I shape early and I shape hard. People will notice, but nothing will catch fire.',
   autoOff: 'Your board again. Try not to make me stand up.',
 };
